@@ -60,6 +60,20 @@ type Write struct {
 	Body   string `json:"body,omitempty"`
 }
 
+// maxNeeds bounds what one API call can need, because each repo in it can cost
+// a question to GitHub.
+const maxNeeds = 20
+
+func (c *Call) tooMuch() error {
+	if len(c.Needs) <= maxNeeds {
+		return nil
+	}
+
+	c.Needs = nil // too long to log
+
+	return refuse("one request can touch up to %d things", maxNeeds)
+}
+
 func (c *Call) need(n policy.Need) {
 	if !slices.Contains(c.Needs, n) {
 		c.Needs = append(c.Needs, n)
@@ -124,7 +138,7 @@ func New(cfg Config) *Client {
 	}}
 }
 
-var plainName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+var plainName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
 // repo returns the name grants use for owner/name.
 func (c *Client) repo(owner, name string) (string, error) {
@@ -262,8 +276,8 @@ func digest(parts ...string) string {
 // Bots act with their own access, so telling one to do something can go past
 // what the account may do. Text that commands one also needs merge access.
 var (
-	botMention = regexp.MustCompile(`(?i)(^|\W)@(dependabot|renovate|mergify|mergifyio|copilot|claude|codex|cursor|coderabbitai|greptileai|github-actions)\b`)
-	botCommand = regexp.MustCompile(`(?m)^\s*/[a-z][\w-]*(\s|$)`)
+	botMention = regexp.MustCompile(`(?i)(^|[\W_])@(dependabot|renovate|mergify|mergifyio|copilot|claude|codex|cursor|coderabbitai|greptileai|github-actions)(\b|_)`)
+	botCommand = regexp.MustCompile(`(?m)^[\s\p{Z}\x{feff}]*/[a-z][\w-]*([\s\p{Z}\x{feff}]|$)`)
 	botName    = regexp.MustCompile(`(?i)^(copilot|copilot-[\w-]+|.*\[bot\])$`)
 )
 
@@ -273,21 +287,29 @@ func commandsBot(text string) bool {
 	return botMention.MatchString(text) || botCommand.MatchString(text) || botName.MatchString(text)
 }
 
+// newLines are the other ways to start a line.
+var newLines = strings.NewReplacer("\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
+
 // plainText undoes ways to write a character that GitHub also undoes.
 func plainText(text string) string {
-	return strings.ReplaceAll(html.UnescapeString(text), "\r", "\n")
+	return newLines.Replace(html.UnescapeString(text))
 }
 
 // closing matches words that close an issue of a named repo once a pull
 // request or a commit with them reaches the default branch.
-var closing = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[\s:*_(\[<"'-]{0,9}` +
+var closing = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[\s\p{Z}:*_(\[<"'-]+` +
 	`(?:https?://[\w.:-]+/)?([\w.-]+)/([\w.-]+)(?:#|/(?:issues|pull)/)\d`)
 
-// closes returns the other repos whose issues text would link to and close.
+// closes returns the other repos whose issues text would link to and close,
+// or the first of them if there are too many for one call.
 func (c *Client) closes(text, own string) []string {
 	var out []string
 
 	for _, m := range closing.FindAllStringSubmatch(plainText(text), -1) {
+		if len(out) > maxNeeds {
+			break
+		}
+
 		if repo, err := c.repo(m[1], m[2]); err == nil && repo != own && !slices.Contains(out, repo) {
 			out = append(out, repo)
 		}
@@ -299,8 +321,9 @@ func (c *Client) closes(text, own string) []string {
 // needToClose adds what closing other repos' issues takes.
 func (c *Call) needToClose(repos []string) {
 	for _, repo := range repos {
-		c.need(policy.Need{Action: policy.Read, Repo: repo})
+		// This first, so that a refusal names it.
 		c.need(policy.Need{Action: policy.PR, Repo: repo, Detail: "close an issue from another repo"})
+		c.need(policy.Need{Action: policy.Read, Repo: repo})
 	}
 }
 

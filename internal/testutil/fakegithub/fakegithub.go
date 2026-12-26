@@ -378,8 +378,8 @@ func (s *Server) serveREST(w http.ResponseWriter, r *http.Request, body []byte, 
 			"id": 9, "tag_name": "v9", "url": api + r.URL.Path, "assets": []any{},
 			"upload_url": api + "/_uploads" + r.URL.Path + "/assets{?name,label}",
 		})
-	case strings.HasPrefix(tail, "commits/heads/"):
-		s.commit(w, found, strings.TrimPrefix(tail, "commits/heads/"))
+	case strings.HasPrefix(tail, "commits/heads/"), strings.HasPrefix(tail, "commits/tags/"):
+		s.commit(w, found, strings.TrimPrefix(tail, "commits/"))
 	case strings.HasPrefix(tail, "compare/"):
 		s.compare(w, found, strings.TrimPrefix(tail, "compare/"))
 	case strings.HasPrefix(tail, "pulls/"):
@@ -401,9 +401,9 @@ func (s *Server) serveREST(w http.ResponseWriter, r *http.Request, body []byte, 
 	}
 }
 
-func (s *Server) commit(w http.ResponseWriter, r *repo, branch string) {
-	sha := s.Head(r.owner+"/"+r.name, branch)
-	if sha == "" {
+func (s *Server) commit(w http.ResponseWriter, r *repo, ref string) {
+	sha, err := s.Git(r.owner+"/"+r.name, "rev-parse", "-q", "--verify", "refs/"+ref+"^{commit}")
+	if err != nil {
 		reply(w, http.StatusUnprocessableEntity, map[string]any{"message": "No commit found for SHA"})
 
 		return

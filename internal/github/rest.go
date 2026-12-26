@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -20,7 +21,11 @@ import (
 // files.
 const UploadsPrefix = "/uploads"
 
-const maxBody = 8 << 20
+// maxBody is the largest API write, and maxFile the largest that holds a file.
+const (
+	maxBody = 1 << 20
+	maxFile = 8 << 20
+)
 
 // restReads are the paths below repos/{owner}/{name} that show only that repo.
 // Left out on purpose: forks, timelines and linked issues, which show other
@@ -56,7 +61,10 @@ var restWrites = []struct {
 	{policy.Review, compile(`pulls/\d+/reviews(/\d+(/dismissals)?)?`)},
 	{policy.Push, compile(`contents/.+`, `git/(refs|blobs|trees|commits|tags)(/.+)?`, `merges`)},
 	{policy.Release, compile(`releases(/.+)?`)},
-	{policy.CI, compile(`statuses/[^/]+`, `check-runs(/\d+)?`, `dispatches`, `actions/(runs|jobs|workflows)/.+`)},
+	{policy.CI, compile(`statuses/[^/]+`, `check-runs(/\d+)?`, `dispatches`,
+		`actions/workflows/[^/]+/(dispatches|enable|disable)`, `actions/jobs/\d+/rerun`,
+		`actions/runs/\d+(/(rerun|rerun-failed-jobs|cancel|force-cancel|logs))?`,
+	)},
 	{policy.PR, compile(
 		`pulls(/\d+(/(requested_reviewers|comments|comments/\d+/replies))?)?`,
 		`pulls/comments/\d+(/reactions(/\d+)?)?`,
@@ -80,7 +88,8 @@ func matches(patterns []*regexp.Regexp, s string) bool {
 	return slices.ContainsFunc(patterns, func(p *regexp.Regexp) bool { return p.MatchString(s) })
 }
 
-// ReadREST reads a REST call. The repo is in its path.
+// ReadREST reads a REST call. The repo is in its path. With a refusal it can
+// return a call that says which repo it was about.
 func (c *Client) ReadREST(r *http.Request, mayRead MayRead) (*Call, error) {
 	reads := r.Method == http.MethodGet || r.Method == http.MethodHead
 
@@ -97,6 +106,10 @@ func (c *Client) ReadREST(r *http.Request, mayRead MayRead) (*Call, error) {
 
 	if reads && r.ContentLength != 0 {
 		return nil, refuse("a read cannot have a body")
+	}
+
+	if err = plainQuery(r.URL); err != nil {
+		return nil, err
 	}
 
 	if reads && slices.Contains([]string{"", "meta", "rate_limit", "user"}, path) {
@@ -124,19 +137,19 @@ func (c *Client) ReadREST(r *http.Request, mayRead MayRead) (*Call, error) {
 		// owner:branch names a fork, which is another repo.
 		fork := strings.HasPrefix(tail, "compare/") && strings.Contains(tail, ":")
 		if upload || fork || !matches(restReads, tail) {
-			return nil, refuse("nobody may %s through git-broker", shown(r.Method, tail))
+			return call, refuse("nobody may %s through git-broker", shown(r.Method, tail))
 		}
 
 		return call, nil
 	}
 
 	if throughGH.MatchString(tail) {
-		return nil, refuse("git-broker does this only for gh pr merge, gh pr update-branch and gh pr review")
+		return call, refuse("git-broker does this only for gh pr merge, gh pr update-branch and gh pr review")
 	}
 
 	n := policy.Need{Action: writes(r.Method, tail, upload), Repo: repo, Detail: shown(r.Method, tail)}
 	if n.Action == "" {
-		return nil, refuse("nobody may %s through git-broker", shown(r.Method, tail))
+		return call, refuse("nobody may %s through git-broker", shown(r.Method, tail))
 	}
 
 	if upload {
@@ -146,7 +159,26 @@ func (c *Client) ReadREST(r *http.Request, mayRead MayRead) (*Call, error) {
 	return call, c.readWrite(r, call, n, tail, mayRead)
 }
 
-// mediaType matches what gh and people ask for. Rendered HTML is left out,
+// plainQuery writes the query again from what was read. With a callback,
+// GitHub answers in JavaScript, which cannot be cleaned.
+func plainQuery(u *url.URL) error {
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return refuse("the address could not be read")
+	}
+
+	for name := range query {
+		if strings.HasPrefix(strings.ToLower(name), "callback") {
+			return refuse("callback is not served")
+		}
+	}
+
+	u.RawQuery = query.Encode()
+
+	return nil
+}
+
+// mediaType matches what gh and people ask for. Rendered text is left out,
 // because it shows whether what a text links to exists.
 var mediaType = regexp.MustCompile(`^(\*/\*|application/(json|octet-stream)|application/vnd\.github[a-z0-9.-]*(\+json)?)$`)
 
@@ -155,7 +187,7 @@ func plainAccept(values []string) bool {
 		kind, _, _ := strings.Cut(v, ";")
 		kind = strings.ToLower(strings.TrimSpace(kind))
 
-		if kind != "" && (!mediaType.MatchString(kind) || strings.Contains(kind, "html") || strings.Contains(kind, "full")) {
+		if kind != "" && (!mediaType.MatchString(kind) || renderedType.MatchString(kind)) {
 			return false
 		}
 	}
@@ -163,12 +195,17 @@ func plainAccept(values []string) bool {
 	return true
 }
 
+var renderedType = regexp.MustCompile(`html|full|text`)
+
 var (
 	releaseUpload = regexp.MustCompile(`^releases/\d+/assets$`)
 	branchRef     = regexp.MustCompile(`^git/refs/heads/(.+)$`)
 	throughGH     = regexp.MustCompile(`^pulls/\d+/(merge|update-branch|reviews/\d+/events)$`)
 	newReview     = regexp.MustCompile(`^pulls/\d+/reviews$`)
 	onePull       = regexp.MustCompile(`^pulls/\d+$`)
+	// sameNumber is a pull request too: its number is also an issue's.
+	sameNumber    = regexp.MustCompile(`^issues/\d+$`)
+	holdsFile     = regexp.MustCompile(`^(contents/.+|git/blobs)$`)
 	startWorkflow = regexp.MustCompile(`^actions/workflows/[^/]+/dispatches$`)
 )
 
@@ -217,7 +254,12 @@ func (c *Client) readWrite(r *http.Request, call *Call, n policy.Need, tail stri
 		return refuse("a write takes its fields in the body, not in the address")
 	}
 
-	body, err := call.readBody(r)
+	limit := maxBody
+	if holdsFile.MatchString(tail) {
+		limit = maxFile
+	}
+
+	body, err := call.readBody(r, limit)
 	if err != nil {
 		return err
 	}
@@ -232,23 +274,44 @@ func (c *Client) readWrite(r *http.Request, call *Call, n policy.Need, tail stri
 		}
 	}
 
-	if err = checkWrite(fields, tail, n.Repo); err != nil {
+	if err = checkWrite(n.Action, fields, tail, n.Repo); err != nil {
 		return err
 	}
 
-	if startWorkflow.MatchString(tail) {
-		if call.facts, err = c.workflowCommit(r, n.Repo, fields, mayRead); err != nil {
-			return err
+	switch {
+	case startWorkflow.MatchString(tail):
+		if call.facts, err = c.workflowCommit(r, n.Repo, fields, mayRead); err == nil {
+			n.Detail += fmt.Sprintf(" on %v at %.7s", fields["ref"], call.facts)
 		}
+	case n.Action == policy.Release && fields["target_commitish"] != nil && fields["tag_name"] != nil:
+		err = c.checkTag(r, n.Repo, fields, mayRead)
+	}
 
-		if call.facts != "" {
-			ref, _ := fields["ref"].(string)
-			n.Detail += " on " + ref + " at " + call.facts[:7]
-		}
+	if err != nil {
+		return err
 	}
 
 	call.need(n)
 	call.Write = &Write{Method: r.Method, Path: r.URL.EscapedPath(), Body: string(call.Body)}
+
+	c.sideEffects(call, n, tail, body)
+
+	if err = call.tooMuch(); err != nil {
+		return err
+	}
+
+	call.seal(r.Method, r.URL.EscapedPath(), string(call.Body), call.facts)
+
+	return nil
+}
+
+// sideEffects adds what a write needs for more than what its path says.
+func (c *Client) sideEffects(call *Call, n policy.Need, tail string, body any) {
+	fields, _ := body.(map[string]any)
+
+	if movesTag(tail, fields) {
+		call.need(policy.Need{Action: policy.Release, Repo: n.Repo, Detail: n.Detail + ", which can change a tag"})
+	}
 
 	talks := n.Action == policy.PR || n.Action == policy.Review
 	if talks && (anyText(body, commandsBot) || fields["agent_assignment"] != nil) {
@@ -259,22 +322,45 @@ func (c *Client) readWrite(r *http.Request, call *Call, n policy.Need, tail stri
 		call.need(policy.Need{Action: policy.Merge, Repo: n.Repo, Ref: base, Detail: n.Detail + " at " + base})
 	}
 
-	if n.Action == policy.Push || tail == "pulls" || onePull.MatchString(tail) {
+	if n.Action == policy.Push || tail == "pulls" || onePull.MatchString(tail) || sameNumber.MatchString(tail) {
 		anyText(body, func(text string) bool {
 			call.needToClose(c.closes(text, n.Repo))
 
-			return false
+			return len(call.Needs) > maxNeeds
 		})
 	}
-
-	call.seal(r.Method, r.URL.EscapedPath(), string(call.Body), call.facts)
-
-	return nil
 }
 
-// checkWrite refuses a write that names something its client can still change
-// after it was approved.
-func checkWrite(fields map[string]any, tail, repo string) error {
+// movesTag reports whether a write can change a ref that is not a branch.
+func movesTag(tail string, fields map[string]any) bool {
+	ref, _ := fields["ref"].(string)
+
+	return strings.HasPrefix(tail, "git/tags") ||
+		tail == "git/refs" && !strings.HasPrefix(ref, "refs/heads/") ||
+		strings.HasPrefix(tail, "git/refs/") && !branchRef.MatchString(tail)
+}
+
+// talkFields are what a write to issues, pull requests and reviews can hold.
+// Left out on purpose: numbers of issues that can be in another repo.
+var talkFields = words(`title body state state_reason labels assignees assignee milestone reviewers team_reviewers
+	head base draft maintainer_can_modify name color description new_name due_on lock_reason content event message
+	comments commit_id path position line side start_line start_side subject_type in_reply_to type agent_assignment`)
+
+// checkWrite refuses a write that can reach another repo, or that names
+// something its client can still change after it was approved.
+func checkWrite(action policy.Action, fields map[string]any, tail, repo string) error {
+	if action == policy.PR || action == policy.Review {
+		for name := range fields {
+			if !slices.Contains(talkFields, name) {
+				return refuse("git-broker does not know a field of this write, so it could reach another repo")
+			}
+		}
+
+		if agent, ok := fields["agent_assignment"].(map[string]any); ok && agent["target_repo"] != nil {
+			return refuse("an agent can only be given work in the same repo")
+		}
+	}
+
 	commitIn := func(field string) bool {
 		id, _ := fields[field].(string)
 
@@ -298,32 +384,67 @@ func checkWrite(fields map[string]any, tail, repo string) error {
 // workflowCommit says which commit a workflow would run on. GitHub takes only
 // the name of a branch or a tag.
 func (c *Client) workflowCommit(r *http.Request, repo string, fields map[string]any, mayRead MayRead) (string, error) {
-	// A repo the client cannot read is not asked about. The policy refuses it,
-	// or asks for it, and then this is read again.
-	if ok, err := mayRead(r.Context(), repo); err != nil || !ok {
+	if err := readFirst(r, repo, mayRead); err != nil {
 		return "", err
 	}
 
 	ref, _ := fields["ref"].(string)
 
-	return c.commit(r.Context(), repo, ref)
+	id, err := c.commit(r.Context(), repo, ref)
+	if errors.Is(err, errNotFound) {
+		return "", refuse("the repo has no such branch or tag")
+	}
+
+	return id, err
+}
+
+// checkTag refuses a release of a tag that is on another commit than the one
+// it names. GitHub would take the tag's.
+func (c *Client) checkTag(r *http.Request, repo string, fields map[string]any, mayRead MayRead) error {
+	if err := readFirst(r, repo, mayRead); err != nil {
+		return err
+	}
+
+	tag, _ := fields["tag_name"].(string)
+
+	id, err := c.commit(r.Context(), repo, "refs/tags/"+tag)
+	if errors.Is(err, errNotFound) {
+		return nil
+	}
+
+	if err == nil && id != fields["target_commitish"] {
+		return refuse("that tag is already on another commit than the release names")
+	}
+
+	return err
+}
+
+// readFirst refuses a write that git-broker has to look something up for, in
+// a repo the client cannot read yet.
+func readFirst(r *http.Request, repo string, mayRead MayRead) error {
+	ok, err := mayRead(r.Context(), repo)
+	if err == nil && !ok {
+		return refuse("this needs read access to the repo first. If the account may ask for it: git-broker ask OWNER/REPO read")
+	}
+
+	return err
 }
 
 // readBody reads a JSON body and encodes it again, so that GitHub cannot read
 // it differently.
-func (c *Call) readBody(r *http.Request) (any, error) {
+func (c *Call) readBody(r *http.Request, limit int) (any, error) {
 	c.Body = []byte{}
 
 	if r.Header.Get("Content-Encoding") != "" {
 		return nil, refuse("the request could not be read")
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 	if err != nil {
 		return nil, refuse("the request broke off")
 	}
 
-	if len(raw) > maxBody {
+	if len(raw) > limit {
 		return nil, refuse("the request is too large")
 	}
 

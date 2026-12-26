@@ -156,6 +156,7 @@ func listed(name string) string {
 type walker struct {
 	vars map[string]any
 	seen map[visit]bool
+	ids  *idList // every ID in the arguments of a field
 }
 
 // visit is a fragment that has been checked in an area.
@@ -222,11 +223,22 @@ func (w walker) field(f *ast.Field, in area, fragment bool) error {
 		}
 	}
 
+	args := f.ArgumentMap(w.vars)
+	for _, a := range f.Definition.Arguments {
+		w.ids.collect(a.Type, args[a.Name])
+	}
+
 	var err error
 
 	f.SelectionSet, err = w.check(f.SelectionSet, next, fragment)
 
 	return err
+}
+
+// rendered reports whether a field is text as GitHub shows it. That tells
+// whether what it links to exists.
+func rendered(f *ast.FieldDefinition) bool {
+	return f.Type.Name() == "HTML" || strings.HasSuffix(f.Name, "HTML") || f.Name == "bodyText"
 }
 
 // step says whether a field may be read here, and what its own fields may show.
@@ -235,8 +247,8 @@ func step(f *ast.Field, in area) (area, bool) {
 	value := schema.Types[f.Definition.Type.Name()].IsLeafType()
 
 	switch {
-	case value && (f.Definition.Type.Name() == "HTML" || strings.HasSuffix(f.Name, "HTML")):
-		return in, false // it shows whether what the text links to exists
+	case value && rendered(f.Definition):
+		return in, false
 	case f.Name == "__typename":
 		return in, true
 	case isPage(from) && (value || slices.Contains([]string{"nodes", "node", "edges", "pageInfo"}, f.Name)):

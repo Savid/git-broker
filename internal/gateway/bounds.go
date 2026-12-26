@@ -47,8 +47,11 @@ const bodyWait = time.Minute
 // timedBody gives up on a client that does not send its request.
 type timedBody struct {
 	io.ReadCloser
-	rc    *http.ResponseController
-	until time.Time // zero for an upload, which can take as long as it moves
+	rc *http.ResponseController
+	// upload can take as long as it moves. Anything else has until, which
+	// starts when it is first read: a session may have to be extended before.
+	upload bool
+	until  time.Time
 }
 
 // limitBody bounds how long the request's body can take.
@@ -57,21 +60,18 @@ func (x *exchange) limitBody() {
 		return
 	}
 
-	b := &timedBody{ReadCloser: x.r.Body, rc: http.NewResponseController(x.w)}
-	if !x.git && !strings.HasPrefix(x.r.URL.Path, github.UploadsPrefix+"/") {
-		b.until = time.Now().Add(bodyWait)
+	x.r.Body = &timedBody{
+		ReadCloser: x.r.Body, rc: http.NewResponseController(x.w),
+		upload: x.git || strings.HasPrefix(x.r.URL.Path, github.UploadsPrefix+"/"),
 	}
-
-	x.r.Body = b
 }
 
 func (b *timedBody) Read(p []byte) (int, error) {
-	until := b.until
-	if until.IsZero() {
-		until = time.Now().Add(bodyWait)
+	if b.upload || b.until.IsZero() {
+		b.until = time.Now().Add(bodyWait)
 	}
 
-	_ = b.rc.SetReadDeadline(until) // not every test's connection has one
+	_ = b.rc.SetReadDeadline(b.until) // not every test's connection has one
 
 	n, err := b.ReadCloser.Read(p)
 	if err != nil {

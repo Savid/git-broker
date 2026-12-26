@@ -108,8 +108,8 @@ func (c *Client) ReadGraphQL(ctx context.Context, body []byte, mayRead MayRead) 
 
 	// Everything that can be refused without asking GitHub comes first, so that
 	// a refusal says nothing about an ID.
-	w := walker{vars: vars, seen: map[visit]bool{}}
 	ids := idList{}
+	w := walker{vars: vars, seen: map[visit]bool{}, ids: &ids}
 
 	for _, f := range roots {
 		if err = w.root(f); err != nil {
@@ -131,11 +131,11 @@ func (c *Client) ReadGraphQL(ctx context.Context, body []byte, mayRead MayRead) 
 	if op.Operation == ast.Mutation {
 		err = c.readMutation(call, roots[0], vars, objects)
 	} else {
-		for _, f := range roots {
-			if err == nil {
-				err = c.readQuery(call, f, vars, objects)
-			}
-		}
+		err = c.readQueries(call, roots, vars, objects)
+	}
+
+	if err == nil {
+		err = call.tooMuch()
 	}
 
 	if err != nil {
@@ -196,17 +196,22 @@ func (c *Client) resolve(ctx context.Context, ids idList, mayRead MayRead) (map[
 		return nil, err
 	}
 
+	may := map[string]bool{}
+
 	for _, id := range ids {
 		obj := objects[id]
 
 		switch {
 		case obj.Repo != "":
-			ok, readErr := mayRead(ctx, obj.Repo)
-			if readErr != nil {
-				return nil, readErr
+			if may[obj.Repo] {
+				continue
 			}
 
-			if !ok {
+			if may[obj.Repo], err = mayRead(ctx, obj.Repo); err != nil {
+				return nil, err
+			}
+
+			if !may[obj.Repo] {
 				return nil, RefusedError{Reason: unusableID, Log: unusableID + ": it is in " + obj.Repo}
 			}
 		case !slices.Contains([]string{"User", "Mannequin", "Team", "Bot"}, obj.Kind):
@@ -328,6 +333,16 @@ func rootFields(set ast.SelectionSet, seen map[string]bool) []*ast.Field {
 	}
 
 	return out
+}
+
+func (c *Client) readQueries(call *Call, roots []*ast.Field, vars map[string]any, objects map[string]object) error {
+	for _, f := range roots {
+		if err := c.readQuery(call, f, vars, objects); err != nil || len(call.Needs) > maxNeeds {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (c *Client) readQuery(call *Call, f *ast.Field, vars map[string]any, objects map[string]object) error {
@@ -454,6 +469,8 @@ type input struct {
 	newBase string
 	texts   []string
 	bot     bool
+	// tag is set if it can change a ref that is not a branch.
+	tag bool
 }
 
 // describe turns what was found into needs.
@@ -484,6 +501,10 @@ func (in *input) describe(call *Call) error {
 		call.need(policy.Need{Action: policy.Read, Repo: repo})
 		call.need(n)
 
+		if in.tag {
+			call.need(policy.Need{Action: policy.Release, Repo: repo, Detail: n.Detail + ", which can change a tag"})
+		}
+
 		if in.bot && (in.action == policy.PR || in.action == policy.Review) {
 			call.need(policy.Need{Action: policy.Merge, Repo: repo, Ref: policy.AnyBranch, Detail: n.Detail + ", which can command a bot"})
 		}
@@ -497,6 +518,10 @@ func (in *input) describe(call *Call) error {
 
 	if in.action == policy.Push || in.action != policy.Review && strings.Contains(in.name, "PullRequest") {
 		for _, text := range in.texts {
+			if len(call.Needs) > maxNeeds {
+				break
+			}
+
 			call.needToClose(in.client.closes(text, in.repos[0]))
 		}
 	}
@@ -549,6 +574,7 @@ func (in *input) read(t *ast.Type, name string, v any) error {
 func (in *input) value(typeName, name, v string) error {
 	switch {
 	case typeName == "ID":
+		in.tag = in.tag || name == "refId" // it does not say what it is
 		in.id(v)
 	case typeName == "URI":
 		return refuse("%s names its target by address", name)
@@ -567,6 +593,8 @@ func (in *input) value(typeName, name, v string) error {
 		return refuse("mergeBranch has to name the commit in head, not a branch")
 	case in.name == "updatePullRequest" && name == "baseRefName":
 		in.newBase = v
+	case name == "name" && (in.name == "createRef" || in.name == "updateRefs"):
+		in.tag = in.tag || !strings.HasPrefix(v, "refs/heads/")
 	case name == "botLogins":
 		in.bot = true
 	case typeName == "String":

@@ -177,11 +177,17 @@ func MayAsk(grants []Grant, needs []Need) bool {
 	})
 }
 
-// NeedsPublic reports whether g could cover n if its repo is public.
-func (g Grant) NeedsPublic(n Need) bool {
+// NeedsPublic reports whether it matters that n's repo is public: a grant
+// would cover it only then, and none covers it anyway.
+func NeedsPublic(grants []Grant, n Need) bool {
+	n.Public = false
+	if n.Repo == "" || slices.ContainsFunc(grants, func(g Grant) bool { return !g.Ask && g.covers(n) }) {
+		return false
+	}
+
 	n.Public = true
 
-	return g.PublicOnly && n.Repo != "" && g.asksFor(n)
+	return slices.ContainsFunc(grants, func(g Grant) bool { return g.PublicOnly && g.asksFor(n) })
 }
 
 // onBranch reports whether an action is limited by branch.

@@ -147,7 +147,7 @@ func TestBadQueriesAreCheap(t *testing.T) {
 	c, _ := newClient(t)
 
 	for name, query := range map[string]string{
-		"a long type":     `{repository(owner:"savid",name:"a"){...on ` + strings.Repeat("Repository", 6000) + `{id}}}`,
+		"a long type":     `{repository(owner:"savid",name:"a"){...f}} fragment f on ` + strings.Repeat("Repository", 6000) + `{id}`,
 		"a long field":    `{repository(owner:"savid",name:"a"){` + strings.Repeat("name", 15000) + `}}`,
 		"many fields":     `{repository(owner:"savid",name:"a"){` + strings.Repeat("nam ", 15000) + `}}`,
 		"a long argument": `{repository(` + strings.Repeat("name", 15000) + `:"a"){id}}`,

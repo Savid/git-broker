@@ -50,14 +50,14 @@ func (u RefUpdate) Creates() bool { return strings.Trim(u.Old, "0") == "" }
 var (
 	gitPath  = regexp.MustCompile(`^/([^/]+)/([^/]+)/(info/refs|git-upload-pack|git-receive-pack)$`)
 	objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
-	tagName  = regexp.MustCompile(`^refs/tags/[^\s\x00-\x20\x7f~^:?*\[\\]+$`)
+	tagName  = regexp.MustCompile(`^refs/tags/[^\s\x00-\x20\x7f~^:?*\[\\]{1,255}$`)
 )
 
 const (
 	gitAdvert = "info/refs"
 	gitUpload = "git-receive-pack"
 	gitFetch  = "git-upload-pack"
-	maxRefs   = 1 << 20 // bytes of ref names in one push
+	maxRefs   = 100 // in one push
 )
 
 // ReadGit reads a git smart-HTTP request. For a push it reads the branch names
@@ -184,14 +184,10 @@ func readLine(r io.Reader) ([]byte, error) {
 func readUpdates(r io.Reader) (*Push, error) {
 	push := &Push{}
 
-	for total := 0; ; {
+	for {
 		line, err := readLine(r)
 		if err != nil || line == nil {
 			return push, err
-		}
-
-		if total += len(line); total > maxRefs {
-			return nil, refuse("the push changes too many branches")
 		}
 
 		command, caps, _ := strings.Cut(string(line), "\x00")
@@ -204,6 +200,10 @@ func readUpdates(r io.Reader) (*Push, error) {
 		f := strings.Split(command, " ")
 		if len(f) != 3 || !objectID.MatchString(f[0]) || !objectID.MatchString(f[1]) || len(f[0]) != len(f[1]) {
 			return nil, errUnreadable
+		}
+
+		if len(push.Updates) == maxRefs {
+			return nil, refuse("one push can change up to %d branches and tags", maxRefs)
 		}
 
 		has := strings.Fields(caps)

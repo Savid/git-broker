@@ -162,6 +162,7 @@ func TestQueryStaysInItsRepo(t *testing.T) {
 		"linked issue's comments":    inA(`issue(number:1){parent{comments(first:1){nodes{body}}}}`),
 		"issues it would close":      pull(`closingIssuesReferences(first:1){nodes{number}}`),
 		"rendered text":              pull(`bodyHTML`),
+		"text as rendered":           pull(`bodyText`),
 		"rendered title":             inA(`issue(number:1){titleHTML}`),
 		"closing issues' body":       pull(`closingIssuesReferences(first:1){nodes{body}}`),
 		"title through a fragment":   inA(`issue(number:1){parent{...t}}`) + ` fragment t on Issue{title}`,
@@ -294,6 +295,12 @@ func TestMutations(t *testing.T) {
 		"close one by address":       {`createPullRequest`, map[string]any{"repositoryId": "R_savid/a", "baseRefName": "main", "headRefName": "x", "title": "t", "body": "Closes https://github.com/savid/b/issues/1"}, []string{"pr a", "pr b", "read a", "read b"}},
 		"close one on merging":       {`mergePullRequest`, map[string]any{"pullRequestId": "PR_savid/a_1", "commitBody": "resolves savid&#47;b#1"}, []string{"merge a main", "pr b", "read a", "read b"}},
 		"close its own issue":        {`updatePullRequest`, map[string]any{"pullRequestId": "PR_savid/a_1", "body": "Fixes savid/a#1, see savid/b#1"}, []string{"pr a", "read a"}},
+		"close one after a sign":     {`updatePullRequest`, map[string]any{"pullRequestId": "PR_savid/a_1", "body": "*_fixes_*\u00a0savid/b#1"}, []string{"pr a", "pr b", "read a", "read b"}},
+		"close too many":             {`updatePullRequest`, map[string]any{"pullRequestId": "PR_savid/a_1", "body": closing(5000)}, nil},
+		"create a branch":            {`createRef`, map[string]any{"repositoryId": "R_savid/a", "name": "refs/heads/x", "oid": strings.Repeat("a", 40)}, []string{"push a *", "read a"}},
+		"create a tag":               {`createRef`, map[string]any{"repositoryId": "R_savid/a", "name": "refs/tags/v1", "oid": strings.Repeat("a", 40)}, []string{"push a *", "read a", "release a"}},
+		"move a tag":                 {`updateRefs`, map[string]any{"repositoryId": "R_savid/a", "refUpdates": []any{map[string]any{"name": "refs/tags/v1", "afterOid": strings.Repeat("a", 40)}, map[string]any{"name": "refs/heads/x", "afterOid": strings.Repeat("a", 40)}}}, []string{"push a *", "read a", "release a"}},
+		"delete what may be a tag":   {`deleteRef`, map[string]any{"refId": "R_savid/a"}, []string{"push a *", "read a", "release a"}},
 		"auto-merge":                 {`enablePullRequestAutoMerge`, map[string]any{"pullRequestId": "PR_savid/a_1"}, nil},
 		"commit":                     {`createCommitOnBranch`, map[string]any{"branch": map[string]any{"repositoryNameWithOwner": "savid/b", "branchName": "main"}, "expectedHeadOid": strings.Repeat("a", 40), "fileChanges": map[string]any{}, "message": map[string]any{"headline": "x"}}, []string{"push b *", "read b"}},
 		"move a branch":              {`updateRefs`, map[string]any{"repositoryId": "R_savid/a", "refUpdates": []any{map[string]any{"name": "refs/heads/main", "afterOid": strings.Repeat("a", 40)}}}, []string{"push a *", "read a"}},
@@ -305,6 +312,8 @@ func TestMutations(t *testing.T) {
 		"a bot after a sign":         {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "/@copilot fix"}, []string{"merge a *", "pr a", "read a"}},
 		"a bot in code":              {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "&#64;copilot fix"}, []string{"merge a *", "pr a", "read a"}},
 		"a command after a bare CR":  {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "x\r/merge"}, []string{"merge a *", "pr a", "read a"}},
+		"a bot in italics":           {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "_@copilot_ fix"}, []string{"merge a *", "pr a", "read a"}},
+		"a command after a space":    {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "x\u2028\u00a0/merge&nbsp;now"}, []string{"merge a *", "pr a", "read a"}},
 		"not a command":              {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "see /usr/bin/gh and x@dependabot.com"}, []string{"pr a", "read a"}},
 		"assign a bot":               {`addAssigneesToAssignable`, map[string]any{"assignableId": "I_savid/a_1", "assigneeIds": []string{"BOT_copilot"}}, []string{"merge a *", "pr a", "read a"}},
 		"assign a bot by name":       {`replaceActorsForAssignable`, map[string]any{"assignableId": "I_savid/a_1", "actorLogins": []string{"copilot-swe-agent"}}, []string{"merge a *", "pr a", "read a"}},
@@ -319,6 +328,25 @@ func TestMutations(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		} else if err == nil && !slices.Equal(wants(call), tc.want) {
 			t.Errorf("%s needs %v, want %v", name, wants(call), tc.want)
+		}
+	}
+}
+
+// An ID in the arguments of a field counts like one at the top.
+func TestNestedIDs(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newClient(t)
+	onlyA := func(_ context.Context, repo string) (bool, error) { return repo == "github.com/savid/a", nil }
+
+	for id, ok := range map[string]bool{"PR_savid/a_1": true, "PR_savid/b_1": false} {
+		for _, query := range []string{
+			`query($p:ID!){repository(owner:"savid",name:"a"){object(expression:"main"){...on Commit{statusCheckRollup{contexts(first:9){nodes{...on CheckRun{isRequired(pullRequestId:$p)}}}}}}}}`,
+			`query($p:ID!){repository(owner:"savid",name:"a"){object(expression:"main"){...on Commit{statusCheckRollup{contexts(first:9){nodes{...f}}}}}}} fragment f on StatusContext{isRequired(pullRequestId:$p)}`,
+		} {
+			if _, err := c.ReadGraphQL(t.Context(), body(t, query, map[string]any{"p": id}), onlyA); (err == nil) != ok {
+				t.Errorf("%s: %v", id, err)
+			}
 		}
 	}
 }

@@ -1,9 +1,108 @@
+field (which it is) Issue.databaseId (which it is)
+field (which it is) Issue.id (which it is)
+field (which it is) Issue.number (which it is)
+field (which it is) Issue.repository (which it is)
+field (which it is) Issue.state (which it is)
+field (which it is) Issue.url (which it is)
+field (which it is) PullRequest.databaseId (which it is)
+field (which it is) PullRequest.id (which it is)
+field (which it is) PullRequest.number (which it is)
+field (which it is) PullRequest.repository (which it is)
+field (which it is) PullRequest.state (which it is)
+field (which it is) PullRequest.url (which it is)
+field (which it is) Repository.databaseId (which it is)
+field (which it is) Repository.defaultBranchRef (which it is)
+field (which it is) Repository.description (which it is)
+field (which it is) Repository.hasIssuesEnabled (which it is)
+field (which it is) Repository.hasWikiEnabled (which it is)
+field (which it is) Repository.id (which it is)
+field (which it is) Repository.isFork (which it is)
+field (which it is) Repository.isPrivate (which it is)
+field (which it is) Repository.name (which it is)
+field (which it is) Repository.nameWithOwner (which it is)
+field (which it is) Repository.owner (who it is)
+field (which it is) Repository.sshUrl (which it is)
+field (which it is) Repository.url (which it is)
+field (which it is) Repository.viewerPermission (which it is)
+field (which it is) Repository.visibility (which it is)
+field (who it is) Actor.avatarUrl (who it is)
+field (who it is) Actor.login (who it is)
+field (who it is) Actor.resourcePath (who it is)
+field (who it is) Actor.url (who it is)
+field (who it is) App.databaseId (who it is)
+field (who it is) App.id (who it is)
+field (who it is) App.name (who it is)
+field (who it is) App.slug (who it is)
+field (who it is) App.url (who it is)
+field (who it is) Bot.avatarUrl (who it is)
+field (who it is) Bot.databaseId (who it is)
+field (who it is) Bot.id (who it is)
+field (who it is) Bot.login (who it is)
+field (who it is) Bot.resourcePath (who it is)
+field (who it is) Bot.url (who it is)
+field (who it is) EnterpriseUserAccount.avatarUrl (who it is)
+field (who it is) EnterpriseUserAccount.id (who it is)
+field (who it is) EnterpriseUserAccount.login (who it is)
+field (who it is) EnterpriseUserAccount.name (who it is)
+field (who it is) EnterpriseUserAccount.resourcePath (who it is)
+field (who it is) EnterpriseUserAccount.url (who it is)
+field (who it is) EnterpriseUserAccount.user (who it is)
+field (who it is) GitActor.avatarUrl (who it is)
+field (who it is) GitActor.date (who it is)
+field (who it is) GitActor.email (who it is)
+field (who it is) GitActor.name (who it is)
+field (who it is) GitActor.user (who it is)
+field (who it is) Mannequin.avatarUrl (who it is)
+field (who it is) Mannequin.databaseId (who it is)
+field (who it is) Mannequin.email (who it is)
+field (who it is) Mannequin.id (who it is)
+field (who it is) Mannequin.login (who it is)
+field (who it is) Mannequin.name (who it is)
+field (who it is) Mannequin.resourcePath (who it is)
+field (who it is) Mannequin.url (who it is)
+field (who it is) Organization.avatarUrl (who it is)
+field (who it is) Organization.databaseId (who it is)
+field (who it is) Organization.email (who it is)
+field (who it is) Organization.id (who it is)
+field (who it is) Organization.login (who it is)
+field (who it is) Organization.name (who it is)
+field (who it is) Organization.resourcePath (who it is)
+field (who it is) Organization.url (who it is)
+field (who it is) RepositoryOwner.avatarUrl (who it is)
+field (who it is) RepositoryOwner.id (who it is)
+field (who it is) RepositoryOwner.login (who it is)
+field (who it is) RepositoryOwner.resourcePath (who it is)
+field (who it is) RepositoryOwner.url (who it is)
+field (who it is) Team.avatarUrl (who it is)
+field (who it is) Team.combinedSlug (who it is)
+field (who it is) Team.databaseId (who it is)
+field (who it is) Team.id (who it is)
+field (who it is) Team.name (who it is)
+field (who it is) Team.organization (who it is)
+field (who it is) Team.resourcePath (who it is)
+field (who it is) Team.slug (who it is)
+field (who it is) Team.url (who it is)
+field (who it is) User.avatarUrl (who it is)
+field (who it is) User.databaseId (who it is)
+field (who it is) User.email (who it is)
+field (who it is) User.id (who it is)
+field (who it is) User.isViewer (who it is)
+field (who it is) User.login (who it is)
+field (who it is) User.name (who it is)
+field (who it is) User.organization (who it is)
+field (who it is) User.resourcePath (who it is)
+field (who it is) User.url (who it is)
+field Assignable.assignedActors (who it is)
+field Assignable.assignees (who it is)
+field Assignable.suggestedActors (who it is)
 field Assignable.viewerCanAssign
 field AutoMergeRequest.authorEmail
 field AutoMergeRequest.commitBody
 field AutoMergeRequest.commitHeadline
 field AutoMergeRequest.enabledAt
+field AutoMergeRequest.enabledBy (who it is)
 field AutoMergeRequest.mergeMethod
+field AutoMergeRequest.pullRequest
 field Blob.abbreviatedOid
 field Blob.byteSize
 field Blob.commitResourcePath
@@ -12,10 +111,12 @@ field Blob.id
 field Blob.isBinary
 field Blob.isTruncated
 field Blob.oid
+field Blob.repository (which it is)
 field Blob.text
 field BranchProtectionRule.allowsDeletions
 field BranchProtectionRule.allowsForcePushes
 field BranchProtectionRule.blocksCreations
+field BranchProtectionRule.creator (who it is)
 field BranchProtectionRule.databaseId
 field BranchProtectionRule.dismissesStaleReviews
 field BranchProtectionRule.id
@@ -23,6 +124,7 @@ field BranchProtectionRule.isAdminEnforced
 field BranchProtectionRule.lockAllowsFetchAndMerge
 field BranchProtectionRule.lockBranch
 field BranchProtectionRule.pattern
+field BranchProtectionRule.repository (which it is)
 field BranchProtectionRule.requireLastPushApproval
 field BranchProtectionRule.requiredApprovingReviewCount
 field BranchProtectionRule.requiredDeploymentEnvironments
@@ -45,6 +147,8 @@ field CheckAnnotation.message
 field CheckAnnotation.path
 field CheckAnnotation.rawDetails
 field CheckAnnotation.title
+field CheckRun.annotations
+field CheckRun.checkSuite
 field CheckRun.completedAt
 field CheckRun.conclusion
 field CheckRun.databaseId
@@ -54,9 +158,11 @@ field CheckRun.id
 field CheckRun.isRequired
 field CheckRun.name
 field CheckRun.permalink
+field CheckRun.repository (which it is)
 field CheckRun.resourcePath
 field CheckRun.startedAt
 field CheckRun.status
+field CheckRun.steps
 field CheckRun.summary
 field CheckRun.text
 field CheckRun.title
@@ -71,14 +177,20 @@ field CheckStep.number
 field CheckStep.secondsToCompletion
 field CheckStep.startedAt
 field CheckStep.status
+field CheckSuite.app (who it is)
+field CheckSuite.checkRuns
+field CheckSuite.commit
 field CheckSuite.conclusion
 field CheckSuite.createdAt
+field CheckSuite.creator (who it is)
 field CheckSuite.databaseId
 field CheckSuite.id
+field CheckSuite.repository (which it is)
 field CheckSuite.resourcePath
 field CheckSuite.status
 field CheckSuite.updatedAt
 field CheckSuite.url
+field CheckSuite.workflowRun
 field Closable.closed
 field Closable.closedAt
 field Closable.viewerCanClose
@@ -89,11 +201,12 @@ field CodeOfConduct.key
 field CodeOfConduct.name
 field CodeOfConduct.resourcePath
 field CodeOfConduct.url
+field Comment.author (who it is)
 field Comment.authorAssociation
 field Comment.body
-field Comment.bodyText
 field Comment.createdAt
 field Comment.createdViaEmail
+field Comment.editor (who it is)
 field Comment.id
 field Comment.includesCreatedEdit
 field Comment.lastEditedAt
@@ -102,33 +215,48 @@ field Comment.updatedAt
 field Comment.viewerDidAuthor
 field Commit.abbreviatedOid
 field Commit.additions
+field Commit.author (who it is)
 field Commit.authoredByCommitter
 field Commit.authoredDate
+field Commit.authors (who it is)
 field Commit.changedFiles
 field Commit.changedFilesIfAvailable
+field Commit.checkSuites
+field Commit.comments
 field Commit.commitResourcePath
 field Commit.commitUrl
 field Commit.committedDate
 field Commit.committedViaWeb
+field Commit.committer (who it is)
 field Commit.deletions
+field Commit.file
+field Commit.history
 field Commit.id
 field Commit.message
 field Commit.messageBody
 field Commit.messageHeadline
 field Commit.oid
+field Commit.onBehalfOf (who it is)
+field Commit.parents
 field Commit.pushedDate
+field Commit.repository (which it is)
 field Commit.resourcePath
+field Commit.status
+field Commit.statusCheckRollup
+field Commit.tree
 field Commit.treeResourcePath
 field Commit.treeUrl
 field Commit.url
 field Commit.viewerCanSubscribe
 field Commit.viewerSubscription
+field CommitComment.author (who it is)
 field CommitComment.authorAssociation
 field CommitComment.body
-field CommitComment.bodyText
+field CommitComment.commit
 field CommitComment.createdAt
 field CommitComment.createdViaEmail
 field CommitComment.databaseId
+field CommitComment.editor (who it is)
 field CommitComment.id
 field CommitComment.includesCreatedEdit
 field CommitComment.isMinimized
@@ -137,6 +265,8 @@ field CommitComment.minimizedReason
 field CommitComment.path
 field CommitComment.position
 field CommitComment.publishedAt
+field CommitComment.reactionGroups
+field CommitComment.repository (which it is)
 field CommitComment.resourcePath
 field CommitComment.updatedAt
 field CommitComment.url
@@ -158,29 +288,47 @@ field GitObject.commitResourcePath
 field GitObject.commitUrl
 field GitObject.id
 field GitObject.oid
+field GitObject.repository (which it is)
 field Issue.activeLockReason
+field Issue.assignedActors (who it is)
+field Issue.assignees (who it is)
+field Issue.author (who it is)
 field Issue.authorAssociation
+field Issue.blockedBy (which it is)
+field Issue.blocking (which it is)
 field Issue.body
 field Issue.bodyResourcePath
-field Issue.bodyText
 field Issue.bodyUrl
 field Issue.closed
 field Issue.closedAt
+field Issue.closedByPullRequestsReferences (which it is)
+field Issue.comments
 field Issue.createdAt
 field Issue.createdViaEmail
 field Issue.databaseId
+field Issue.editor (who it is)
 field Issue.fullDatabaseId
 field Issue.id
 field Issue.includesCreatedEdit
 field Issue.isPinned
 field Issue.isReadByViewer
+field Issue.issueType
+field Issue.labels
 field Issue.lastEditedAt
 field Issue.locked
+field Issue.milestone
 field Issue.number
+field Issue.parent (which it is)
+field Issue.participants (who it is)
 field Issue.publishedAt
+field Issue.reactionGroups
+field Issue.repository (which it is)
 field Issue.resourcePath
 field Issue.state
 field Issue.stateReason
+field Issue.subIssues (which it is)
+field Issue.subIssuesSummary
+field Issue.suggestedActors (who it is)
 field Issue.title
 field Issue.trackedIssuesCount
 field Issue.updatedAt
@@ -203,21 +351,27 @@ field Issue.viewerDidAuthor
 field Issue.viewerSubscription
 field Issue.viewerThreadSubscriptionFormAction
 field Issue.viewerThreadSubscriptionStatus
+field IssueComment.author (who it is)
 field IssueComment.authorAssociation
 field IssueComment.body
-field IssueComment.bodyText
 field IssueComment.createdAt
 field IssueComment.createdViaEmail
 field IssueComment.databaseId
+field IssueComment.editor (who it is)
 field IssueComment.fullDatabaseId
 field IssueComment.id
 field IssueComment.includesCreatedEdit
 field IssueComment.isMinimized
 field IssueComment.isPinned
+field IssueComment.issue
 field IssueComment.lastEditedAt
 field IssueComment.minimizedReason
 field IssueComment.pinnedAt
+field IssueComment.pinnedBy (who it is)
 field IssueComment.publishedAt
+field IssueComment.pullRequest
+field IssueComment.reactionGroups
+field IssueComment.repository (which it is)
 field IssueComment.resourcePath
 field IssueComment.updatedAt
 field IssueComment.url
@@ -231,8 +385,10 @@ field IssueComment.viewerCanUpdate
 field IssueComment.viewerCannotUpdateReasons
 field IssueComment.viewerDidAuthor
 field IssueTemplate.about
+field IssueTemplate.assignees (who it is)
 field IssueTemplate.body
 field IssueTemplate.filename
+field IssueTemplate.labels
 field IssueTemplate.name
 field IssueTemplate.title
 field IssueType.color
@@ -247,6 +403,7 @@ field Label.description
 field Label.id
 field Label.isDefault
 field Label.name
+field Label.repository (which it is)
 field Label.resourcePath
 field Label.updatedAt
 field Label.url
@@ -272,12 +429,14 @@ field Milestone.closed
 field Milestone.closedAt
 field Milestone.closedIssueCount
 field Milestone.createdAt
+field Milestone.creator (who it is)
 field Milestone.description
 field Milestone.dueOn
 field Milestone.id
 field Milestone.number
 field Milestone.openIssueCount
 field Milestone.progressPercentage
+field Milestone.repository (which it is)
 field Milestone.resourcePath
 field Milestone.state
 field Milestone.title
@@ -292,24 +451,35 @@ field Minimizable.viewerCanUnminimize
 field Node.id
 field PullRequest.activeLockReason
 field PullRequest.additions
+field PullRequest.assignedActors (who it is)
+field PullRequest.assignees (who it is)
+field PullRequest.author (who it is)
 field PullRequest.authorAssociation
+field PullRequest.autoMergeRequest
+field PullRequest.baseRef
 field PullRequest.baseRefName
 field PullRequest.baseRefOid
+field PullRequest.baseRepository (which it is)
 field PullRequest.body
-field PullRequest.bodyText
 field PullRequest.canBeRebased
 field PullRequest.changedFiles
 field PullRequest.checksResourcePath
 field PullRequest.checksUrl
 field PullRequest.closed
 field PullRequest.closedAt
+field PullRequest.comments
+field PullRequest.commits
 field PullRequest.createdAt
 field PullRequest.createdViaEmail
 field PullRequest.databaseId
 field PullRequest.deletions
+field PullRequest.editor (who it is)
+field PullRequest.files
 field PullRequest.fullDatabaseId
 field PullRequest.headRefName
 field PullRequest.headRefOid
+field PullRequest.headRepository (which it is)
+field PullRequest.headRepositoryOwner (who it is)
 field PullRequest.id
 field PullRequest.includesCreatedEdit
 field PullRequest.isArchived
@@ -318,21 +488,36 @@ field PullRequest.isDraft
 field PullRequest.isInMergeQueue
 field PullRequest.isMergeQueueEnabled
 field PullRequest.isReadByViewer
+field PullRequest.labels
 field PullRequest.lastEditedAt
+field PullRequest.latestOpinionatedReviews
+field PullRequest.latestReviews
 field PullRequest.locked
 field PullRequest.maintainerCanModify
+field PullRequest.mergeCommit
 field PullRequest.mergeStateStatus
 field PullRequest.mergeable
 field PullRequest.merged
 field PullRequest.mergedAt
+field PullRequest.mergedBy (who it is)
+field PullRequest.milestone
 field PullRequest.number
+field PullRequest.participants (who it is)
 field PullRequest.permalink
+field PullRequest.potentialMergeCommit
 field PullRequest.publishedAt
+field PullRequest.reactionGroups
+field PullRequest.repository (which it is)
 field PullRequest.resourcePath
 field PullRequest.revertResourcePath
 field PullRequest.revertUrl
 field PullRequest.reviewDecision
+field PullRequest.reviewRequests
+field PullRequest.reviewThreads
+field PullRequest.reviews
 field PullRequest.state
+field PullRequest.statusCheckRollup
+field PullRequest.suggestedActors (who it is)
 field PullRequest.title
 field PullRequest.totalCommentsCount
 field PullRequest.updatedAt
@@ -354,6 +539,7 @@ field PullRequest.viewerCanUpdate
 field PullRequest.viewerCanUpdateBranch
 field PullRequest.viewerCannotUpdateReasons
 field PullRequest.viewerDidAuthor
+field PullRequest.viewerLatestReview
 field PullRequest.viewerMergeBodyText
 field PullRequest.viewerMergeHeadlineText
 field PullRequest.viewerSubscription
@@ -362,17 +548,22 @@ field PullRequestChangedFile.changeType
 field PullRequestChangedFile.deletions
 field PullRequestChangedFile.path
 field PullRequestChangedFile.viewerViewedState
+field PullRequestCommit.commit
 field PullRequestCommit.id
+field PullRequestCommit.pullRequest
 field PullRequestCommit.resourcePath
 field PullRequestCommit.url
+field PullRequestReview.author (who it is)
 field PullRequestReview.authorAssociation
 field PullRequestReview.authorCanPushToRepository
 field PullRequestReview.body
-field PullRequestReview.bodyText
+field PullRequestReview.comments
+field PullRequestReview.commit
 field PullRequestReview.copilotCodeReviewEffort
 field PullRequestReview.createdAt
 field PullRequestReview.createdViaEmail
 field PullRequestReview.databaseId
+field PullRequestReview.editor (who it is)
 field PullRequestReview.fullDatabaseId
 field PullRequestReview.id
 field PullRequestReview.includesCreatedEdit
@@ -380,7 +571,11 @@ field PullRequestReview.isCopilotCodeReview
 field PullRequestReview.isMinimized
 field PullRequestReview.lastEditedAt
 field PullRequestReview.minimizedReason
+field PullRequestReview.onBehalfOf (who it is)
 field PullRequestReview.publishedAt
+field PullRequestReview.pullRequest
+field PullRequestReview.reactionGroups
+field PullRequestReview.repository (which it is)
 field PullRequestReview.resourcePath
 field PullRequestReview.state
 field PullRequestReview.submittedAt
@@ -393,15 +588,17 @@ field PullRequestReview.viewerCanUnminimize
 field PullRequestReview.viewerCanUpdate
 field PullRequestReview.viewerCannotUpdateReasons
 field PullRequestReview.viewerDidAuthor
+field PullRequestReviewComment.author (who it is)
 field PullRequestReviewComment.authorAssociation
 field PullRequestReviewComment.body
-field PullRequestReviewComment.bodyText
+field PullRequestReviewComment.commit
 field PullRequestReviewComment.copilotCodeReviewSeverity
 field PullRequestReviewComment.createdAt
 field PullRequestReviewComment.createdViaEmail
 field PullRequestReviewComment.databaseId
 field PullRequestReviewComment.diffHunk
 field PullRequestReviewComment.draftedAt
+field PullRequestReviewComment.editor (who it is)
 field PullRequestReviewComment.fullDatabaseId
 field PullRequestReviewComment.id
 field PullRequestReviewComment.includesCreatedEdit
@@ -410,6 +607,7 @@ field PullRequestReviewComment.isMinimized
 field PullRequestReviewComment.lastEditedAt
 field PullRequestReviewComment.line
 field PullRequestReviewComment.minimizedReason
+field PullRequestReviewComment.originalCommit
 field PullRequestReviewComment.originalLine
 field PullRequestReviewComment.originalPosition
 field PullRequestReviewComment.originalStartLine
@@ -417,6 +615,11 @@ field PullRequestReviewComment.outdated
 field PullRequestReviewComment.path
 field PullRequestReviewComment.position
 field PullRequestReviewComment.publishedAt
+field PullRequestReviewComment.pullRequest
+field PullRequestReviewComment.pullRequestReview
+field PullRequestReviewComment.reactionGroups
+field PullRequestReviewComment.replyTo
+field PullRequestReviewComment.repository (which it is)
 field PullRequestReviewComment.resourcePath
 field PullRequestReviewComment.startLine
 field PullRequestReviewComment.state
@@ -430,6 +633,7 @@ field PullRequestReviewComment.viewerCanUnminimize
 field PullRequestReviewComment.viewerCanUpdate
 field PullRequestReviewComment.viewerCannotUpdateReasons
 field PullRequestReviewComment.viewerDidAuthor
+field PullRequestReviewThread.comments
 field PullRequestReviewThread.diffSide
 field PullRequestReviewThread.id
 field PullRequestReviewThread.isCollapsed
@@ -439,7 +643,10 @@ field PullRequestReviewThread.line
 field PullRequestReviewThread.originalLine
 field PullRequestReviewThread.originalStartLine
 field PullRequestReviewThread.path
+field PullRequestReviewThread.pullRequest
+field PullRequestReviewThread.repository (which it is)
 field PullRequestReviewThread.resolutionReason
+field PullRequestReviewThread.resolvedBy (who it is)
 field PullRequestReviewThread.startDiffSide
 field PullRequestReviewThread.startLine
 field PullRequestReviewThread.subjectType
@@ -448,12 +655,19 @@ field PullRequestReviewThread.viewerCanResolve
 field PullRequestReviewThread.viewerCanUnresolve
 field PullRequestTemplate.body
 field PullRequestTemplate.filename
+field PullRequestTemplate.repository (which it is)
 field ReactionGroup.content
 field ReactionGroup.createdAt
+field ReactionGroup.users (who it is)
 field ReactionGroup.viewerHasReacted
+field Ref.branchProtectionRule
+field Ref.compare
 field Ref.id
 field Ref.name
 field Ref.prefix
+field Ref.repository (which it is)
+field Ref.target
+field Release.author (who it is)
 field Release.createdAt
 field Release.databaseId
 field Release.description
@@ -462,9 +676,15 @@ field Release.immutable
 field Release.isDraft
 field Release.isLatest
 field Release.isPrerelease
+field Release.mentions (who it is)
 field Release.name
 field Release.publishedAt
+field Release.reactionGroups
+field Release.releaseAssets
+field Release.repository (which it is)
 field Release.resourcePath
+field Release.tag
+field Release.tagCommit
 field Release.tagName
 field Release.updatedAt
 field Release.url
@@ -478,18 +698,27 @@ field ReleaseAsset.id
 field ReleaseAsset.name
 field ReleaseAsset.size
 field ReleaseAsset.updatedAt
+field ReleaseAsset.uploadedBy (who it is)
 field ReleaseAsset.url
 field Repository.allowUpdateBranch
 field Repository.archivedAt
+field Repository.assignableUsers (who it is)
 field Repository.autoMergeAllowed
+field Repository.branchProtectionRules
+field Repository.codeOfConduct
+field Repository.collaborators (who it is)
+field Repository.commitComments
+field Repository.contactLinks
 field Repository.createdAt
 field Repository.databaseId
+field Repository.defaultBranchRef
 field Repository.deleteBranchOnMerge
 field Repository.description
 field Repository.diskUsage
 field Repository.forkCount
 field Repository.forkingAllowed
 field Repository.fullDatabaseId
+field Repository.fundingLinks
 field Repository.hasDiscussionsEnabled
 field Repository.hasIssuesEnabled
 field Repository.hasProjectsEnabled
@@ -511,20 +740,46 @@ field Repository.isPrivate
 field Repository.isSecurityPolicyEnabled
 field Repository.isTemplate
 field Repository.isUserConfigurationRepository
+field Repository.issue
 field Repository.issueCreationPolicy
+field Repository.issueOrPullRequest
+field Repository.issueTemplates
+field Repository.issueType
+field Repository.issueTypes
+field Repository.issues
+field Repository.label
+field Repository.labels
+field Repository.languages
+field Repository.latestRelease
+field Repository.licenseInfo
 field Repository.lockReason
+field Repository.mentionableUsers (who it is)
 field Repository.mergeCommitAllowed
 field Repository.mergeCommitMessage
 field Repository.mergeCommitTitle
+field Repository.milestone
+field Repository.milestones
 field Repository.mirrorUrl
 field Repository.name
 field Repository.nameWithOwner
+field Repository.object
 field Repository.openGraphImageUrl
+field Repository.owner (who it is)
+field Repository.parent (which it is)
+field Repository.primaryLanguage
 field Repository.projectsResourcePath
 field Repository.projectsUrl
+field Repository.pullRequest
 field Repository.pullRequestCreationPolicy
+field Repository.pullRequestTemplates
+field Repository.pullRequests
 field Repository.pushedAt
 field Repository.rebaseMergeAllowed
+field Repository.ref
+field Repository.refs
+field Repository.release
+field Repository.releases
+field Repository.repositoryTopics
 field Repository.resourcePath
 field Repository.securityPolicyUrl
 field Repository.squashMergeAllowed
@@ -533,6 +788,9 @@ field Repository.squashMergeCommitTitle
 field Repository.squashPrTitleUsedAsDefault
 field Repository.sshUrl
 field Repository.stargazerCount
+field Repository.stargazers (who it is)
+field Repository.suggestedActors (who it is)
+field Repository.templateRepository (which it is)
 field Repository.updatedAt
 field Repository.url
 field Repository.usesCustomOpenGraphImage
@@ -547,23 +805,33 @@ field Repository.viewerHasStarred
 field Repository.viewerPermission
 field Repository.viewerSubscription
 field Repository.visibility
+field Repository.watchers (who it is)
 field Repository.webCommitSignoffRequired
 field RepositoryContactLink.about
 field RepositoryContactLink.name
 field RepositoryContactLink.url
 field RepositoryTopic.id
 field RepositoryTopic.resourcePath
+field RepositoryTopic.topic
 field RepositoryTopic.url
 field ReviewRequest.asCodeOwner
 field ReviewRequest.databaseId
 field ReviewRequest.id
+field ReviewRequest.pullRequest
+field ReviewRequest.requestedReviewer (who it is)
+field Status.commit
+field Status.contexts
 field Status.id
 field Status.state
+field StatusCheckRollup.commit
+field StatusCheckRollup.contexts
 field StatusCheckRollup.id
 field StatusCheckRollup.state
 field StatusContext.avatarUrl
+field StatusContext.commit
 field StatusContext.context
 field StatusContext.createdAt
+field StatusContext.creator (who it is)
 field StatusContext.description
 field StatusContext.id
 field StatusContext.isRequired
@@ -582,24 +850,33 @@ field Tag.id
 field Tag.message
 field Tag.name
 field Tag.oid
+field Tag.repository (which it is)
+field Tag.tagger (who it is)
+field Tag.target
 field Topic.id
 field Topic.name
 field Topic.stargazerCount
+field Topic.stargazers (who it is)
 field Topic.viewerHasStarred
 field Tree.abbreviatedOid
 field Tree.commitResourcePath
 field Tree.commitUrl
+field Tree.entries
 field Tree.id
 field Tree.oid
+field Tree.repository (which it is)
 field TreeEntry.extension
 field TreeEntry.isGenerated
+field TreeEntry.language
 field TreeEntry.lineCount
 field TreeEntry.mode
 field TreeEntry.name
 field TreeEntry.nameRaw
+field TreeEntry.object
 field TreeEntry.oid
 field TreeEntry.path
 field TreeEntry.pathRaw
+field TreeEntry.repository (which it is)
 field TreeEntry.size
 field TreeEntry.type
 field Workflow.createdAt
@@ -610,6 +887,7 @@ field Workflow.resourcePath
 field Workflow.state
 field Workflow.updatedAt
 field Workflow.url
+field WorkflowRun.checkSuite
 field WorkflowRun.createdAt
 field WorkflowRun.databaseId
 field WorkflowRun.displayTitle
@@ -620,6 +898,7 @@ field WorkflowRun.runAttempt
 field WorkflowRun.runNumber
 field WorkflowRun.updatedAt
 field WorkflowRun.url
+field WorkflowRun.workflow
 mutation addAssigneesToAssignable: pr
 mutation addComment: pr
 mutation addLabelsToLabelable: pr
@@ -686,7 +965,9 @@ read ^(?:pulls(/\d+(/(files|commits|comments|reviews|requested_reviewers|merge))
 read ^(?:pulls/\d+/reviews/\d+(/comments)?)$
 read ^(?:pulls/comments(/\d+(/reactions)?)?)$
 read ^(?:readme(/.+)?)$
-write ^(?:actions/(runs|jobs|workflows)/.+)$: ci
+write ^(?:actions/jobs/\d+/rerun)$: ci
+write ^(?:actions/runs/\d+(/(rerun|rerun-failed-jobs|cancel|force-cancel|logs))?)$: ci
+write ^(?:actions/workflows/[^/]+/(dispatches|enable|disable))$: ci
 write ^(?:check-runs(/\d+)?)$: ci
 write ^(?:comments/\d+(/reactions(/\d+)?)?)$: pr
 write ^(?:commits/[^/]+/comments)$: pr

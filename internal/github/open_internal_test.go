@@ -7,10 +7,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/vektah/gqlparser/v2/ast"
 )
 
 // testdata/open.txt lists everything git-broker lets through: each write with
-// the action it takes, and each plain GraphQL field that can be read. A change
+// the action it takes, and each GraphQL field that can be read. A change
 // to the lists, or a new schema, shows here what it opens. To accept it, run
 // the test with UPDATE=1 and read the difference.
 func TestWhatIsOpen(t *testing.T) {
@@ -61,16 +63,28 @@ func whatIsOpen() []string {
 		out = append(out, "read "+path.String())
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(sameRepo)) {
+	out = slices.Concat(out,
+		openFields(inRepo, slices.Collect(maps.Keys(sameRepo))), openFields(person, people),
+		openFields(linked, []string{"Repository", "Issue", "PullRequest"}))
+	slices.Sort(out)
+
+	return out
+}
+
+// openFields lists the fields of some types that can be read in an area, and
+// the area they lead to if it is another.
+func openFields(in area, types []string) []string {
+	where := map[area]string{inRepo: "", person: " (who it is)", linked: " (which it is)"}
+
+	var out []string
+
+	for _, name := range types {
 		for _, f := range schema.Types[name].Fields {
-			closed := strings.HasSuffix(f.Name, "HTML") || f.Type.Name() == "HTML" || slices.Contains(credentials[name], f.Name)
-			if schema.Types[f.Type.Name()].IsLeafType() && !closed {
-				out = append(out, "field "+name+"."+f.Name)
+			if next, ok := step(&ast.Field{Name: f.Name, Definition: f, ObjectDefinition: schema.Types[name]}, in); ok {
+				out = append(out, "field"+where[in]+" "+name+"."+f.Name+where[next])
 			}
 		}
 	}
-
-	slices.Sort(out)
 
 	return out
 }

@@ -299,7 +299,7 @@ func (c *Client) commit(ctx context.Context, repo, ref string) (string, error) {
 		}
 	}
 
-	return "", refuse("the repo has no such branch or tag")
+	return "", errNotFound
 }
 
 func (c *Client) path(repo string) string { return "/repos/" + strings.TrimPrefix(repo, c.Server+"/") }

@@ -375,6 +375,10 @@ func TestMisspeltFields(t *testing.T) {
 	}
 
 	c.refused(`git-broker token -only '{"repo":["github.com/savid/a"]}'`, "holds no other field")
+	// An unset variable is not the full token.
+	c.refused(`git-broker token -only "$UNSET"`, "-only is empty")
+	c.refused(`git-broker token -only "$UNSET" -for 5m`, "-only is empty")
+	c.refused(`git-broker token -for "$UNSET"`, "-for is empty")
 }
 
 // The log says how a request ended even if its client left first.
@@ -488,5 +492,72 @@ func TestReaderAheadOfTheLog(t *testing.T) {
 		if code := savid.call(http.MethodGet, path, nil, nil); code != http.StatusConflict {
 			t.Errorf("%s = %d", path, code)
 		}
+	}
+}
+
+// One request costs GitHub a few calls at most, whatever it names.
+func TestOneRequestIsCheap(t *testing.T) {
+	t.Parallel()
+
+	l := newLab(t, options{})
+	do := l.client(l.admin(), grants())
+
+	var text, query strings.Builder
+	for i := range 1000 {
+		fmt.Fprintf(&text, "fix savid/r%d#1 ", i)
+		fmt.Fprintf(&query, `a%d:repository(owner:"savid",name:"r%d"){id}`, i, i)
+	}
+
+	ids := make([]string, 100)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("I_savid/open_%d", i+1)
+	}
+
+	for _, tc := range []struct {
+		method, target string
+		body           dict
+		most           int
+	}{
+		{"POST", "/repos/savid/a/pulls", dict{"title": "t", "head": "agent/x", "base": "main", "body": text.String()}, 0},
+		{"POST", "/graphql", dict{"query": "{" + query.String() + "}"}, 0},
+		{"POST", "/graphql", dict{"query": "query($i:[ID!]!){nodes(ids:$i){id}}", "variables": dict{"i": ids}}, 4},
+		{"GET", "/repos/savid/a/labels", nil, 1}, // granted by name, so nobody asks whether it is public
+	} {
+		body := ""
+
+		if tc.body != nil {
+			b, err := json.Marshal(tc.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			body = string(b)
+		}
+
+		before := len(l.github.Requests())
+		do(tc.method, tc.target, body)
+
+		if n := len(l.github.Requests()) - before; n > tc.most {
+			t.Errorf("%s %s %.60s made %d calls, want at most %d", tc.method, tc.target, body, n, tc.most)
+		}
+	}
+}
+
+// The log says which repo a refused call was about.
+func TestRefusalNamesItsRepo(t *testing.T) {
+	t.Parallel()
+
+	l := newLab(t, options{})
+	savid := l.admin()
+	l.client(savid, grants())("GET", "/repos/savid/a/hooks", "")
+
+	var out struct {
+		Events []struct{ Needs []struct{ Repo string } }
+	}
+
+	savid.call(http.MethodGet, "/events?type=request.refused", nil, &out)
+
+	if len(out.Events) != 1 || len(out.Events[0].Needs) != 1 || out.Events[0].Needs[0].Repo != "github.com/savid/a" {
+		t.Errorf("logged %+v", out.Events)
 	}
 }

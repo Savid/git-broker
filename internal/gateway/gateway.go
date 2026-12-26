@@ -11,12 +11,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -177,6 +179,8 @@ type exchange struct {
 	call   *github.Call
 	// telling is set once messages have been sent to a waiting push.
 	telling bool
+	// errors is set when GitHub's answer to a mutation holds errors.
+	errors bool
 }
 
 type tokenReply struct {
@@ -254,8 +258,14 @@ func (x *exchange) askAhead() {
 		n = policy.Need{Action: n.Action, Repo: strings.ToLower(n.Repo), Ref: n.Ref}
 		onBranch := n.Action == policy.Push || n.Action == policy.Merge
 
+		if n.Action == policy.Sign {
+			n.Repo = "" // a signature belongs to none
+		}
+
+		// Merging to any branch stands for commanding a bot, which has to be
+		// seen before it is allowed.
 		if !slices.Contains(policy.Actions, n.Action) || n.Action != policy.Sign && x.GitHub.CheckRepo(n.Repo) != nil ||
-			onBranch != (n.Ref == policy.AnyBranch || policy.ValidBranch(n.Ref)) {
+			onBranch != (n.Action == policy.Push && n.Ref == policy.AnyBranch || policy.ValidBranch(n.Ref)) {
 			x.refuse(http.StatusBadRequest, "ask for an action on a repo, with a branch for push and merge, such as merge:main")
 
 			return
@@ -304,8 +314,12 @@ func (x *exchange) askAhead() {
 	}
 }
 
-// signedObject is how a commit or a tag starts.
-var signedObject = regexp.MustCompile(`^(tree|object) [0-9a-f]{40,64}`)
+var (
+	// signedObject is how a commit or a tag starts.
+	signedObject = regexp.MustCompile(`^(tree|object) [0-9a-f]{40,64}`)
+	// signedAt is when it was made.
+	signedAt = regexp.MustCompile(`(?m)^((?:author|committer|tagger) .*>) \d+ [+-]\d{4}$`)
+)
 
 func (x *exchange) sign() {
 	payload, err := io.ReadAll(http.MaxBytesReader(x.w, x.r.Body, 1<<20))
@@ -315,12 +329,20 @@ func (x *exchange) sign() {
 		return
 	}
 
-	n := policy.Need{Action: policy.Sign, Digest: fmt.Sprintf("%x", sha256.Sum256(payload))}
+	// Without the times: a commit that is made again after a yes has new ones.
+	head, text, _ := bytes.Cut(payload, []byte("\n\n"))
+	id := sha256.New()
+	id.Write(signedAt.ReplaceAll(head, []byte("$1")))
+	id.Write([]byte("\n\n"))
+	id.Write(text)
+
+	n := policy.Need{Action: policy.Sign, Digest: hex.EncodeToString(id.Sum(nil))}
 	if m := signedObject.FindSubmatch(payload); m != nil {
 		n.Detail = string(m[0]) // the log says which commit
 	}
 
 	x.call.Needs = []policy.Need{n}
+	x.call.Write = &github.Write{Method: "sign", Path: "commit or tag", Body: string(payload)}
 
 	ticket, ok := x.admit(nil)
 	if !ok {
@@ -461,7 +483,7 @@ func (x *exchange) denyRead(err error) {
 		refused.Reason = "git-broker could not check this with GitHub, so it was not passed on"
 	}
 
-	x.note(nil, cmp.Or(refused.Log, refused.Reason))
+	x.note(x.call.Needs, cmp.Or(refused.Log, refused.Reason))
 	x.reject(refused.Reason)
 }
 
@@ -537,7 +559,7 @@ func (x *exchange) markPublic(ctx context.Context, needs []policy.Need) error {
 	seen := map[string]bool{}
 
 	for i, n := range needs {
-		if !slices.ContainsFunc(account.Grants, func(g policy.Grant) bool { return g.NeedsPublic(n) }) {
+		if !policy.NeedsPublic(account.Grants, n) {
 			continue
 		}
 
@@ -604,7 +626,7 @@ func (x *exchange) forward(ticket broker.Ticket) {
 	}()
 
 	sw := &statusWriter{ResponseWriter: x.w, telling: x.telling, push: x.call.Push != nil}
-	problem, unanswered := "", false
+	problem, unanswered, unsure := "", false, false
 
 	proxy := &httputil.ReverseProxy{
 		Transport:     x.GitHub.Transport,
@@ -615,7 +637,7 @@ func (x *exchange) forward(ticket broker.Ticket) {
 			return x.returned(res)
 		},
 		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, proxyErr error) {
-			problem = explain(proxyErr)
+			problem, unsure = x.explain(proxyErr)
 			x.log.WarnContext(ctx, "forwarding failed", "error", proxyErr)
 		},
 	}
@@ -628,12 +650,15 @@ func (x *exchange) forward(ticket broker.Ticket) {
 
 			cancel()
 
-			if why := <-cut; why != "" {
-				problem = "cut off: " + why
-			} else if broken != nil {
+			switch why := <-cut; {
+			case why != "":
+				problem, unsure = "cut off: "+why, x.writes()
+			case broken != nil:
 				problem = "the connection broke off"
-			} else if sw.refused {
+			case sw.refused:
 				problem = "GitHub refused the push"
+			case x.errors:
+				problem = "GitHub answered with errors"
 			}
 
 			if sw.status == 0 && problem != "" {
@@ -652,6 +677,10 @@ func (x *exchange) forward(ticket broker.Ticket) {
 
 	switch {
 	case !unanswered:
+	case x.telling && unsure:
+		x.tell(problem)
+		// git waits for a report for good, unless the connection breaks.
+		panic(http.ErrAbortHandler)
 	case x.telling: // git reads a report now, not a status
 		x.reject(problem)
 	default:
@@ -659,15 +688,24 @@ func (x *exchange) forward(ticket broker.Ticket) {
 	}
 }
 
-// explain says what a client is told about a request that did not go through.
-func explain(err error) string {
-	for _, known := range []error{errBadToken, errMoved} {
-		if errors.Is(err, known) {
-			return known.Error()
-		}
+// writes reports whether the request can change something at GitHub.
+func (x *exchange) writes() bool {
+	return x.r.Method != http.MethodGet && slices.ContainsFunc(x.call.Needs, func(n policy.Need) bool { return n.Action != policy.Read })
+}
+
+// explain says what a client is told about a request that got no answer, and
+// whether GitHub may have carried it out all the same.
+func (x *exchange) explain(err error) (why string, unsure bool) {
+	if known, ok := errors.AsType[answerError](err); ok {
+		return known.Error(), false
 	}
 
-	return "GitHub could not be reached"
+	dial, ok := errors.AsType[*net.OpError](err)
+	if ok && dial.Op == "dial" || !x.writes() {
+		return "GitHub could not be reached", false
+	}
+
+	return "the connection to GitHub broke off, so this may or may not have happened. Check before you try again", true
 }
 
 func (x *exchange) rewrite(p *httputil.ProxyRequest, token string) {
@@ -704,18 +742,32 @@ func (x *exchange) rewrite(p *httputil.ProxyRequest, token string) {
 	}
 }
 
-var (
-	errBadToken = errors.New("GitHub did not accept git-broker's own token")
-	errMoved    = errors.New("GitHub says that this has moved to another repo or name. Use the new name, which has to be granted too")
+// answerError is an answer from GitHub that is not passed on.
+type answerError string
+
+func (e answerError) Error() string { return string(e) }
+
+const (
+	errNotAccepted answerError = "GitHub did not accept git-broker's own token"
+	errMoved       answerError = "GitHub says that this has moved to another repo or name. Use the new name, which has to be granted too"
+	errScript      answerError = "GitHub answered with a script"
 )
+
+// rawFile matches what GitHub serves as it is, if asked to. A file can be JSON
+// itself, or say so and not be.
+var rawFile = regexp.MustCompile(`^/repos/[^/]+/[^/]+/(contents/|readme|git/blobs/)`)
 
 func (x *exchange) returned(res *http.Response) error {
 	// Passed on, this would make git throw its own login away.
 	if res.StatusCode == http.StatusUnauthorized {
-		return errBadToken
+		return errNotAccepted
 	}
 
 	if x.telling && res.StatusCode != http.StatusOK {
+		if res.StatusCode < http.StatusInternalServerError {
+			return answerError("GitHub refused the push: " + res.Status)
+		}
+
 		return fmt.Errorf("GitHub answered a push with %s", res.Status)
 	}
 
@@ -737,7 +789,13 @@ func (x *exchange) returned(res *http.Response) error {
 	}
 
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	if x.git || x.r.URL.Path == "/graphql" || !strings.HasSuffix(kind, "json") {
+
+	switch {
+	case x.git, x.r.URL.Path == "/graphql" && !x.writes(), strings.Contains(kind, ".raw") && rawFile.MatchString(x.r.URL.Path):
+		return nil
+	case strings.Contains(kind, "script"): // it can hold what cleanJSON takes out
+		return errScript
+	case !strings.HasSuffix(kind, "json"):
 		return nil
 	}
 
@@ -748,8 +806,11 @@ func (x *exchange) returned(res *http.Response) error {
 
 	_ = res.Body.Close()
 
-	clean, err := x.cleanJSON(raw)
-	if err != nil {
+	clean := raw
+
+	if x.r.URL.Path == "/graphql" {
+		x.errors = hasErrors(raw)
+	} else if clean, err = x.cleanJSON(raw); err != nil {
 		return err
 	}
 
@@ -757,6 +818,16 @@ func (x *exchange) returned(res *http.Response) error {
 	res.Header.Del("Content-Length")
 
 	return nil
+}
+
+// hasErrors reports whether a GraphQL answer says that something went wrong.
+// Its status is 200 all the same.
+func hasErrors(raw []byte) bool {
+	var answer struct {
+		Errors []json.RawMessage `json:"errors"`
+	}
+
+	return json.Unmarshal(raw, &answer) != nil || len(answer.Errors) > 0
 }
 
 // cleanJSON takes credentials out of an API answer and points GitHub's API
@@ -830,6 +901,7 @@ type statusWriter struct {
 	// refused is set when GitHub's answer to a push refuses a branch. Its
 	// status is 200 all the same.
 	push, refused bool
+	last          []byte // the end of what was written, for a line cut in two
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -847,7 +919,11 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 		w.status = http.StatusOK
 	}
 
-	w.refused = w.refused || w.push && bytes.Contains(b, []byte("ng refs/"))
+	if no := "ng refs/"; w.push {
+		seen := slices.Concat(w.last, b)
+		w.refused = w.refused || bytes.Contains(seen, []byte(no))
+		w.last = seen[max(0, len(seen)-len(no)+1):]
+	}
 
 	return w.ResponseWriter.Write(b)
 }

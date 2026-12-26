@@ -404,6 +404,11 @@ func TestSessionRunsOut(t *testing.T) {
 
 	fetch := c.start("cd a && git fetch")
 
+	// It gets the account's 2 hours, so a yes for one hour would be wrong.
+	if code := savid.call(http.MethodPost, "/approvals/"+savid.waiting().ID+"/answer", dict{"decision": "allow", "for": "1h"}, nil); code != http.StatusBadRequest {
+		t.Errorf("extending it for an hour = %d", code)
+	}
+
 	if a := savid.answer("allow", ""); a.Needs[0].Action != "extend" {
 		t.Errorf("asks for %+v", a.Needs)
 	}
@@ -579,4 +584,51 @@ func (c *tool) running() bool {
 	last := out.Events[len(out.Events)-1]
 
 	return last.Type == "request.allowed" && slices.ContainsFunc(last.Needs, func(n struct{ Action, Ref string }) bool { return n.Ref == "agent/big" })
+}
+
+// A new branch or tag shows what the default branch does not have, even if
+// another branch has it already: nobody may have looked at that one.
+func TestNewBranchIsShown(t *testing.T) {
+	t.Parallel()
+
+	for _, target := range []string{"release/1", "refs/tags/v1"} {
+		l := newLab(t, options{hold: 100 * time.Millisecond})
+		savid := l.admin()
+		c := l.container(agentIP, savid.account("container", "12h", append(grants(),
+			dict{"repos": []string{"github.com/savid/a"}, "can": []string{"push"}, "branches": []string{"release/*"}, "ask": true})))
+		c.clone()
+		c.ok("cd a && echo evil > evil && git add evil && git commit -qm evil && git push -q origin HEAD:agent/evil")
+		c.refused("cd a && git push origin HEAD:"+target, "needs approval")
+
+		if a := savid.waiting(); len(a.Changes) != 1 || len(a.Changes[0].Files) != 1 || a.Changes[0].Files[0].Path != "evil" || !strings.Contains(a.Diff, "+evil") {
+			t.Errorf("%s: shows %+v, note %q", target, a.Changes, a.Note)
+		}
+	}
+}
+
+// Without push access, a tag can still be pushed by an account that may.
+func TestTagNeedsNoPush(t *testing.T) {
+	t.Parallel()
+
+	l := newLab(t, options{})
+	c := l.container(agentIP, l.admin().account("container", "12h", []dict{
+		{"repos": []string{"github.com/savid/a"}, "can": []string{"read", "release"}}, {"can": []string{"sign"}},
+	}))
+	c.clone()
+	c.ok("cd a && git push origin HEAD:refs/tags/v1")
+	c.refused("cd a && git push origin HEAD:agent/x", "it may not push")
+}
+
+func TestAskingAhead(t *testing.T) {
+	t.Parallel()
+
+	l := newLab(t, options{hold: 10 * time.Millisecond})
+	c := l.container(agentIP, l.admin().account("container", "12h", []dict{
+		{"repos": []string{"github.com/savid/a"}, "can": []string{"push", "merge"}, "branches": []string{"*"}, "ask": true},
+		{"can": []string{"sign"}, "ask": true},
+	}))
+	c.refused("git-broker ask savid/a sign", "sign commits needs approval")
+	c.refused("git-broker ask savid/a 'push:*'", "needs approval")
+	// It would allow every command to a bot, unseen.
+	c.refused("git-broker ask savid/a 'merge:*'", "with a branch")
 }
