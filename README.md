@@ -15,7 +15,7 @@ has been tested only against a fake GitHub.
 
 ## Try it with a fake GitHub
 
-You need Docker. Nothing here touches the real GitHub.
+You need Docker with its buildx plugin. Nothing here touches the real GitHub.
 
 ```sh
 make demo
@@ -54,7 +54,7 @@ git push origin HEAD:release
 git clone https://github.com/savid/private
 ```
 
-Then `curl 'localhost:8081/api/v1/events' | jq` shows it all, and
+Then `curl 'localhost:8081/api/v1/events?limit=1000' | jq` shows the log, and
 `print-approvals` prints new requests as they arrive. `make demo-down` removes
 the demo.
 
@@ -76,6 +76,11 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
 - **No watchdog is running.** The event stream and limits are there for one, but
   nothing counts pushes or refusals yet, so nothing stops an agent that
   misbehaves within its grants except you.
+- **A push can reach what the repo's workflows can.** An agent that may push
+  `agent/*` can change a script that an existing workflow runs there, and
+  GitHub gives workflows the repo's Actions secrets. Set the repo's default
+  workflow permissions to read-only, protect `main` on GitHub too, and keep no
+  valuable secrets in it.
 
 1. **Make a fine-grained token** on GitHub for that one repo, with read and
    write access to Contents, Pull requests and Issues. Leave out Workflows and
@@ -88,28 +93,32 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
    ```
 
    Paste the token, then press Enter and Ctrl-D. Its file is named after the
-   repo's owner, in lower case. git-brokerd also needs git on its host.
+   repo's owner, in lower case. Use the same command to replace it, and leave no
+   old token beside it. git-brokerd also needs git on its host.
 
 2. **Get a certificate** for the name clients will use. `gh` accepts no port,
    so that name has to answer on 443. On Tailscale:
 
    ```sh
-   sudo tailscale cert --cert-file /var/lib/git-broker/tls.pem --key-file /var/lib/git-broker/tls.key HOST.TAILNET.ts.net
-   sudo chown git-broker /var/lib/git-broker/tls.*
+   sudo sh -c 'cd /var/lib/git-broker &&
+     tailscale cert --cert-file tls.pem --key-file tls.key HOST.TAILNET.ts.net &&
+     chown git-broker tls.pem tls.key'
    ```
 
-3. **Start it.** Run this as a service once it works. `-sign-email` has to be an
-   address of your GitHub account.
+   **Run the same command to renew it**, monthly from cron for example. The new
+   certificate is used without a restart. Without the `chown` it cannot be read,
+   and everything stops when the old one runs out; the daemon's log says so from
+   two weeks before.
 
-   ```sh
-   sudo setcap cap_net_bind_service=+ep /usr/local/bin/git-brokerd
-   sudo -u git-broker git-brokerd -url https://HOST.TAILNET.ts.net -sign-email YOU@example.com \
-     -tls-cert /var/lib/git-broker/tls.pem -tls-key /var/lib/git-broker/tls.key
-   ```
+3. **Start it.** Edit [examples/git-brokerd.service](examples/git-brokerd.service),
+   which has the commands to install it. `-sign-email` has to be an address of
+   your GitHub account. To upgrade, install the new binary and restart the
+   service.
 
    If clients come from other machines on your tailnet, add
    `-tailscale-socket /run/tailscale/tailscaled.sock` to tell them apart by
-   device.
+   device. Then every client has to be on the tailnet: containers on
+   git-broker's own host are refused unless they join it themselves.
 
 4. **Make your management login** on the same host, and keep it in a curl config
    file:
@@ -140,7 +149,15 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
    ```
 
    Remove any other GitHub login from the container, or it can go around
-   git-broker.
+   git-broker. If you install `gh` later, run `setup` again.
+
+**The session lasts as long as you set.** After 12 hours here, everything the
+container does waits for you to approve an `extend`, reading and signing too. A
+no holds for an hour. To undo it sooner, revoke the session and lift that limit.
+
+**Keep the container's login file as safe as a password.** It works from any
+machine and gives the account's standing access. A token it fetched, and
+anything you approved, works only on the machine that asked.
 
 ## Keep the approving login away from agents
 
@@ -187,18 +204,27 @@ What an account may do is decided in this order:
 2. **Grants** are what the account can do without asking. With `"ask": true` it
    has to wait for you.
 3. **Approvals** go past the grants, once for one exact request, or for a while
-   for the same action, repo and branch.
+   for the same action, repo and branch. **For a while covers a lot:** an hour of
+   pushing to `main` includes force pushes and deleting it, and an hour of merging
+   into `main` includes every pull request into it. GitHub's branch protection
+   still applies.
 
 Repos carry their server, as in `github.com/savid/a`. `main` means that branch
-only, and `agent/*` everything below `agent/`.
+only, and `agent/*` everything below `agent/`. Branches apply to `push`, and to
+`merge` as the branch that is merged into. A field the API does not know is
+refused, so a misspelt `ask` cannot turn into standing access.
 
 ## What it does not do
 
 - Keys, webhooks, collaborators, secrets, forks, repo settings and auto-merge
   are refused for everyone. So are large files (LFS).
 - Some `gh` commands read across repos and are refused: `gh pr status`,
-  `gh search`, `gh repo list` and `gh ruleset list`. Titles of linked issues are
-  left out, because they can be in another repo.
+  `gh search`, `gh repo list`, `gh ruleset list` and
+  `gh pr view --json closingIssuesReferences`. Titles of linked issues are left
+  out, because they can be in another repo.
+- What you approve has to name its commit. So merging works through
+  `gh pr merge` only, and `gh release create` needs `--target <commit>`.
+- A renamed or transferred repo stops working until a grant has its new name.
 - `gh codespace`, `gh attestation verify` and full `https://api.github.com`
   addresses ignore git-broker. They fail without another login.
 - **Only known bots are caught.** Comments, titles and descriptions that command
@@ -214,8 +240,13 @@ only, and `agent/*` everything below `agent/`.
 - Containers that share an address look like one machine. A token copied from one
   to the other works.
 - A signature is not tied to a repo, because a commit does not name one.
+- Commits in a repo's forks can be read through the repo, private forks
+  included, by anyone who knows their ID. That is how GitHub stores forks.
 - git-broker keeps copies of repos under its data directory to show what a
-  waiting push would change.
+  waiting push would change. The first push to a large repo can come up before
+  its copy is there. Then the approval says so.
+- One account can run 32 requests at a time and have 3 pushes waiting. How many
+  it makes over time is not limited, so it can use up GitHub's hourly allowance.
 - The log is never shortened.
 
 ## Files
@@ -228,6 +259,12 @@ only, and `agent/*` everything below `agent/`.
 | `keys/ACCOUNT` | Each account's signing key |
 | `git-broker.db` | Accounts, grants, limits, approvals and the log. Logins and tokens are kept only as hashes |
 | `repos/`, `tmp/` | Copies of repos, and pushes that wait |
+
+**To back it up**, stop git-brokerd and copy the whole directory; the database
+is more than one file. A restore brings back what you revoked since. Before you
+start it again, compare what you remember with
+`git-brokerd login list`, and once it runs, check the accounts and limits. Tools
+that follow the log get an error, because it is behind what they have seen.
 
 `git-brokerd -h` lists the flags. If git-broker is down, git and `gh` stop, and
 unsigned local commits still work.

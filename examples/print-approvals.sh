@@ -1,7 +1,8 @@
 #!/bin/sh
 # Prints each new approval request as it arrives. After a break it carries on
-# from the last event it saw, so it misses none. It needs curl, jq and a login
-# with the events right in a curl config file:
+# from the last event it saw, so it misses none, but it does not show what was
+# waiting before it started. It needs curl, jq and a login with the events right
+# in a curl config file:
 #
 #   header = "Authorization: Bearer gbm_…"
 #

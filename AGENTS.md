@@ -62,8 +62,17 @@ make demo           # git-broker, a fake GitHub and an agent's container in Dock
 - Forward what was parsed, never the bytes that came in, so GitHub cannot read a
   request differently.
 - Refusal texts are logged. They never quote a request's content.
+- What a client learns from an ID is decided in `resolve`. Every ID it cannot use
+  gets the same answer, and nothing after it may tell them apart.
+- Whatever is looked up and shown to whoever approves a request belongs in its
+  digest (`Call.facts`), or a yes covers something else once it changes.
+- `testdata/open.txt` lists everything that is let through. A test fails when
+  something new opens; `UPDATE=1 go test ./internal/github` accepts it.
 - To update the schema, download it, strip descriptions and `@deprecated`, and
-  read the test that lists what `gh` sends.
+  read what `testdata/open.txt` gains.
+- `testdata/gh-*.jsonl` holds the bodies that a real `gh` sent to `/graphql`
+  while it ran the commands in `TestGH` and about 25 more, one per distinct query.
+  To record a newer gh, wrap the gateway in `internal/e2e` and save them.
 
 ## State
 
@@ -71,7 +80,8 @@ make demo           # git-broker, a fake GitHub and an agent's container in Dock
   transaction. Nothing is forwarded before its event is saved.
 - An event never holds a token, a key or a file's contents.
 - `schema.sql` is version 1. Changing it after a release needs a migration in
-  `migrate`.
+  `migrate`. A new field in stored JSON raises the version too: an older build
+  refuses to read a grant or a limit it does not fully know.
 
 ## API
 
