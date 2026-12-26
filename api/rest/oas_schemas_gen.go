@@ -195,8 +195,8 @@ func (s *Action) UnmarshalText(data []byte) error {
 type Answer struct {
 	Decision AnswerDecision `json:"decision"`
 	// Allow the same action, repo and branch for this long, up to 24h. Without it, only this exact request
-	// is allowed, once. A session is always extended by the account's own length. For a branch, that
-	// includes force pushes and deleting it, and merging any pull request into it.
+	// is allowed, once. Leave it out to extend a session, which always gets the account's own length. For
+	// a branch, that includes force pushes and deleting it, and merging any pull request into it.
 	For OptDuration `json:"for"`
 }
 
@@ -276,7 +276,7 @@ type Approval struct {
 	Exact bool `json:"exact"`
 	// What a push or a merge would change, worked out by git-broker from the commits themselves.
 	Changes []Change `json:"changes"`
-	// The API call that waits, if it is one.
+	// The API call that waits, if it is one, or with `sign` as its method the commit or tag to sign.
 	Request OptApprovalRequest `json:"request"`
 	// What git-broker could not work out. Treat it as a warning.
 	Note OptString `json:"note"`
@@ -464,7 +464,7 @@ func (s *Approval) SetUntil(val OptDateTime) {
 	s.Until = val
 }
 
-// The API call that waits, if it is one.
+// The API call that waits, if it is one, or with `sign` as its method the commit or tag to sign.
 type ApprovalRequest struct {
 	Method string `json:"method"`
 	Path   string `json:"path"`
@@ -578,7 +578,7 @@ func (s *ApprovalStatus) UnmarshalText(data []byte) error {
 type Change struct {
 	// The branch or tag, or the pull request.
 	Ref string `json:"ref"`
-	// Missing for a new branch.
+	// Missing for a new branch or tag. Its files and diff are what the default branch does not have.
 	OldCommit OptString `json:"oldCommit"`
 	// Missing when the branch is deleted.
 	NewCommit OptString `json:"newCommit"`
@@ -899,6 +899,7 @@ func (s *Event) SetUntil(val OptDateTime) {
 //   - `request.allowed`: a request may go ahead. It is written before the request is passed on.
 //   - `request.refused`: `reason` names what said no.
 //   - `request.finished`: an allowed request ended. `request` is the ID of its `request.allowed`.
+//     `reason` says what went wrong, which GitHub can answer with a status of 200.
 //   - `approval.requested`: a request waits for an answer. Read it by its ID in `approval`.
 //   - `approval.allowed`, `approval.refused`: `by` answered it.
 //   - `approval.expired`: nobody answered.
@@ -1132,7 +1133,8 @@ type Grant struct {
 	// Goes with `push` and `merge`, and only with them: the branch that is pushed to, or that a pull
 	// request is merged into.
 	Branches []string `json:"branches"`
-	// Wait for an approval each time.
+	// Wait for an approval each time. An account is refused if another of its grants allows the same
+	// without asking.
 	Ask OptBool `json:"ask"`
 	// Leave out private repos.
 	PublicOnly OptBool `json:"publicOnly"`
@@ -2346,7 +2348,7 @@ type Scope struct {
 	Repos []string `json:"repos"`
 	Can   []Action `json:"can"`
 	// Branches to push to and merge into: a name, a prefix, or `*`. A `!` in front excludes one, and
-	// always wins.
+	// always wins. Names go without `refs/heads/`.
 	Branches []string `json:"branches"`
 }
 

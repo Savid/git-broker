@@ -155,11 +155,12 @@ func (b *Broker) Events(ctx context.Context, after int64, f EventFilter, limit i
 }
 
 // CheckEvent refuses the ID of an event that has not happened. A reader has
-// one if the database was restored from a backup, and would wait in vain.
+// one if the database was restored from a backup, and would wait in vain. Once
+// the log has passed that ID again, nothing tells.
 func (b *Broker) CheckEvent(ctx context.Context, after int64) error {
 	last, err := b.LastEvent(ctx)
 	if err == nil && after > last {
-		return fmt.Errorf("%w: the newest event is %d, so the log was restored from a backup: read it again from there", ErrConflict, last)
+		return fmt.Errorf("%w: the newest event is %d, so the log was restored from a backup: read it again from 0", ErrConflict, last)
 	}
 
 	return err

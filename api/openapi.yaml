@@ -158,7 +158,9 @@ paths:
       operationId: revokeApproval
       tags: [limits]
       summary: End extra access, or take a waiting request away
-      description: Needs the `manage` right. A request that relies on it is cut off.
+      description: >-
+        Needs the `manage` right. A request that relies on it is cut off, even
+        if the access was spent or ran out since the request began.
       parameters:
         - $ref: '#/components/parameters/ID'
       responses:
@@ -472,7 +474,8 @@ paths:
         type. To miss nothing, reconnect with the last ID you saw in
         `Last-Event-ID`, as browsers do by themselves, or in `after`. Without
         either, the stream starts with what happens next. An ID past the newest
-        event gets a 409: the log was restored from a backup.
+        event gets a 409: the log was restored from a backup, and IDs are used
+        again. Then read it again from 0.
 
 
         The first event is always `stream.ready`, whose ID is where the stream
@@ -609,7 +612,8 @@ components:
           type: array
           description: >-
             Branches to push to and merge into: a name, a prefix, or `*`. A `!`
-            in front excludes one, and always wins.
+            in front excludes one, and always wins. Names go without
+            `refs/heads/`.
           items:
             type: string
           examples: [['agent/*'], ['*', '!main']]
@@ -638,7 +642,9 @@ components:
         ask:
           type: boolean
           default: false
-          description: Wait for an approval each time.
+          description: >-
+            Wait for an approval each time. An account is refused if another of
+            its grants allows the same without asking.
         publicOnly:
           type: boolean
           default: false
@@ -799,7 +805,9 @@ components:
             $ref: '#/components/schemas/Change'
         request:
           type: object
-          description: The API call that waits, if it is one.
+          description: >-
+            The API call that waits, if it is one, or with `sign` as its method
+            the commit or tag to sign.
           required: [method, path]
           properties:
             method:
@@ -844,7 +852,9 @@ components:
           description: The branch or tag, or the pull request.
         oldCommit:
           type: string
-          description: Missing for a new branch.
+          description: >-
+            Missing for a new branch or tag. Its files and diff are what the
+            default branch does not have.
         newCommit:
           type: string
           description: Missing when the branch is deleted.
@@ -874,8 +884,8 @@ components:
         for:
           description: >-
             Allow the same action, repo and branch for this long, up to 24h.
-            Without it, only this exact request is allowed, once. A session is
-            always extended by the account's own length.
+            Without it, only this exact request is allowed, once. Leave it out
+            to extend a session, which always gets the account's own length.
 
             For a branch, that includes force pushes and deleting it, and
             merging any pull request into it.
@@ -958,7 +968,8 @@ components:
         - `request.refused`: `reason` names what said no.
 
         - `request.finished`: an allowed request ended. `request` is the ID of
-        its `request.allowed`.
+        its `request.allowed`. `reason` says what went wrong, which GitHub can
+        answer with a status of 200.
 
         - `approval.requested`: a request waits for an answer. Read it by its
         ID in `approval`.

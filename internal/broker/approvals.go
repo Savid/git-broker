@@ -288,6 +288,18 @@ type Answer struct {
 	For time.Duration
 }
 
+// fits refuses a yes that would mean something else than it says.
+func (answer Answer) fits(a Approval, extend bool) error {
+	switch {
+	case extend && answer.For != 0:
+		return fmt.Errorf("%w: an extension lasts as long as the account's sessions do, so leave out how long", ErrInvalid)
+	case answer.Allow && !extend && answer.For == 0 && !a.Exact:
+		return fmt.Errorf("%w: this request cannot be allowed once, so say how long to allow it for", ErrInvalid)
+	}
+
+	return nil
+}
+
 // AnswerApproval records a decision by a management login.
 func (b *Broker) AnswerApproval(ctx context.Context, by, id string, answer Answer) (Approval, error) {
 	if answer.For < 0 || answer.For > maxApproval || !answer.Allow && answer.For != 0 {
@@ -307,8 +319,8 @@ func (b *Broker) AnswerApproval(ctx context.Context, by, id string, answer Answe
 		}
 
 		extend := a.Needs[0].Action == policy.Extend
-		if answer.Allow && !extend && answer.For == 0 && !a.Exact {
-			return fmt.Errorf("%w: this request cannot be allowed once, so say how long to allow it for", ErrInvalid)
+		if err = answer.fits(a, extend); err != nil {
+			return err
 		}
 
 		if err = t.mayStillAsk(ctx, a); answer.Allow && err != nil {
@@ -401,7 +413,9 @@ func (t *tx) extend(ctx context.Context, by string, a Approval) error {
 	return err
 }
 
-// RevokeApproval ends extra access, or takes a waiting question away.
+// RevokeApproval ends extra access, or takes a waiting question away. Access
+// that was spent or ran out can be revoked too, which stops a request that
+// still runs on it.
 func (b *Broker) RevokeApproval(ctx context.Context, by, id string) error {
 	return b.write(ctx, func(ctx context.Context, t *tx) error {
 		a, err := readApproval(ctx, t, id)
@@ -409,7 +423,7 @@ func (b *Broker) RevokeApproval(ctx context.Context, by, id string) error {
 			return err
 		}
 
-		if a.Status != Pending && a.Status != Allowed {
+		if a.Status == Revoked || a.Status != Pending && a.Until.IsZero() {
 			return fmt.Errorf("%w: %s has already ended", ErrConflict, id)
 		}
 

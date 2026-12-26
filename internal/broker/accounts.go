@@ -34,6 +34,10 @@ func (a Account) validate() error {
 		}
 	}
 
+	if err := policy.Overridden(a.Grants); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
 	return nil
 }
 

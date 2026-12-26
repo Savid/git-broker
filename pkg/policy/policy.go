@@ -106,8 +106,7 @@ func (s Scope) branch(ref string) bool {
 
 	for _, pattern := range s.Branches {
 		name, not := strings.CutPrefix(pattern, "!")
-		dir, tree := strings.CutSuffix(name, "/*")
-		match := name == "*" || name == ref || tree && strings.HasPrefix(ref, dir+"/")
+		match := matchesBranch(name, ref)
 
 		if not && (match || ref == AnyBranch) {
 			return false
@@ -117,6 +116,12 @@ func (s Scope) branch(ref string) bool {
 	}
 
 	return in
+}
+
+func matchesBranch(pattern, ref string) bool {
+	dir, tree := strings.CutSuffix(pattern, "/*")
+
+	return pattern == "*" || pattern == ref || tree && strings.HasPrefix(ref, dir+"/")
 }
 
 // Grant is standing access.
@@ -130,6 +135,13 @@ type Grant struct {
 }
 
 func (g Grant) covers(n Need) bool {
+	// Git asks for push access before it says what it pushes, which can be a
+	// tag. The push itself is checked again, with its names.
+	probe := n.Action == Push && n.Ref == ""
+	if probe && slices.Contains(g.Can, Release) {
+		n.Action = Release
+	}
+
 	if !slices.Contains(g.Can, n.Action) {
 		return false
 	}
@@ -142,9 +154,7 @@ func (g Grant) covers(n Need) bool {
 		return false
 	}
 
-	// Git asks for push access before it names the branch. The push itself is
-	// checked again, with the branch.
-	return !n.Action.onBranch() || n.Action == Push && n.Ref == "" || g.branch(n.Ref)
+	return !n.Action.onBranch() || probe || g.branch(n.Ref)
 }
 
 // asksFor reports whether the account may ask for n. Telling a bot to do

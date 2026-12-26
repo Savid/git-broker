@@ -168,8 +168,16 @@ func TestAnswers(t *testing.T) {
 		}
 	}
 
+	// The time counts from the answer, not from the question.
+	other := raise(t, b, agent, push("y"))
+	c.now = c.now.Add(30 * time.Minute)
+
+	if a, err := b.AnswerApproval(t.Context(), "savid", other, broker.Answer{Allow: true, For: 24 * time.Hour}); err != nil || !a.Until.Equal(c.now.Add(24*time.Hour)) {
+		t.Errorf("allowed for a day until %s: %v", a.Until, err)
+	}
+
 	// Late, although nothing has closed the question yet.
-	c.now = c.now.Add(time.Hour)
+	c.now = c.now.Add(30 * time.Minute)
 
 	if _, err := b.AnswerApproval(t.Context(), "savid", id, broker.Answer{Allow: true}); !errors.Is(err, broker.ErrConflict) {
 		t.Errorf("a late answer: %v", err)

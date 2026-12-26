@@ -71,6 +71,7 @@ func TestStandingGrants(t *testing.T) {
 		"case differs":                {push(repoA, "Main"), policy.Refuse},
 		"an API write to any branch":  {push(repoA, policy.AnyBranch), policy.Refuse},
 		"before the branch is named":  {push(repoA, ""), policy.Allow},
+		"a branch called refs/...":    {push(repoA, "refs/heads/agent/x"), policy.Refuse},
 		"no push grant at all":        {push("github.com/ethpandaops/x", ""), policy.Refuse},
 	} {
 		if d := decide(nil, tc.need); d.Verdict != tc.want {
@@ -157,10 +158,11 @@ func TestExclusionWins(t *testing.T) {
 
 	for ref, want := range map[string]policy.Verdict{
 		"x": policy.Allow, "main": policy.Refuse, "main2": policy.Allow, policy.AnyBranch: policy.Refuse,
+		"release/1": policy.Refuse, "release": policy.Allow,
 	} {
 		d := decide(func(r *policy.Request) {
 			r.Grants = []policy.Grant{{
-				Repos: []string{repoA}, Can: []policy.Action{policy.Push}, Branches: []string{"*", "!main"},
+				Repos: []string{repoA}, Can: []policy.Action{policy.Push}, Branches: []string{"*", "!main", "!release/*"},
 			}}
 		}, push(repoA, ref))
 		if d.Verdict != want {
@@ -313,9 +315,72 @@ func TestValidate(t *testing.T) {
 		"branches, no push":  {policy.Grant{Repos: []string{repoA}, Can: read, Branches: []string{"main"}}, false},
 		"all but one branch": {policy.Grant{Repos: []string{repoA}, Can: []policy.Action{policy.Push}, Branches: []string{"*", "!main"}}, true},
 		"prefix without /":   {policy.Grant{Repos: []string{repoA}, Can: []policy.Action{policy.Push}, Branches: []string{"agent*"}}, false},
+		"only an exclusion":  {policy.Grant{Repos: []string{repoA}, Can: []policy.Action{policy.Push}, Branches: []string{"!main"}}, false},
+		"a full ref":         {policy.Grant{Repos: []string{repoA}, Can: []policy.Action{policy.Push}, Branches: []string{"refs/heads/main"}}, false},
+		"excluding one":      {policy.Grant{Repos: []string{repoA}, Can: []policy.Action{policy.Push}, Branches: []string{"*", "!refs/heads/main"}}, false},
+		"a clone address":    {policy.Grant{Repos: []string{repoA + ".git"}, Can: read}, false},
 	} {
 		if err := tc.grant.Validate(); (err == nil) != tc.ok {
 			t.Errorf("%s: Validate() = %v, want ok %v", name, err, tc.ok)
+		}
+	}
+}
+
+// A standing grant must not quietly take the asking out of another one.
+func TestOverridden(t *testing.T) {
+	t.Parallel()
+
+	grant := func(repo string, can policy.Action, branches ...string) policy.Grant {
+		return policy.Grant{Repos: []string{repo}, Can: []policy.Action{can}, Branches: branches}
+	}
+	public := grant(repoA, policy.Read)
+	public.PublicOnly = true
+
+	for name, tc := range map[string]struct {
+		standing, ask policy.Grant
+		ok            bool
+	}{
+		"every branch":            {grant(repoA, policy.Push, "*"), grant(repoA, policy.Push, "main"), false},
+		"the owner's repos":       {grant("github.com/savid/*", policy.Merge, "main"), grant(repoA, policy.Merge, "main"), false},
+		"the same tree":           {grant(repoA, policy.Push, "agent/*"), grant(repoA, policy.Push, "main", "agent/x/*"), false},
+		"another exclusion":       {grant(repoA, policy.Push, "*", "!release"), grant(repoA, policy.Push, "main"), false},
+		"reading":                 {grant(repoA, policy.Read), grant(repoA, policy.Read), false},
+		"signing":                 {policy.Grant{Can: []policy.Action{policy.Sign}}, policy.Grant{Can: []policy.Action{policy.Sign}}, false},
+		"main left out":           {grant(repoA, policy.Push, "*", "!main"), grant(repoA, policy.Push, "main"), true},
+		"part of a tree":          {grant(repoA, policy.Push, "agent/*", "!agent/x"), grant(repoA, policy.Push, "agent/*"), true},
+		"a tree left out":         {grant(repoA, policy.Push, "*", "!agent/*"), grant(repoA, policy.Push, "agent/*", "!agent/x"), true},
+		"narrower":                {grant(repoA, policy.Push, "agent/*"), grant(repoA, policy.Push, "*"), true},
+		"another repo":            {grant(repoB, policy.Push, "*"), grant(repoA, policy.Push, "main"), true},
+		"one of the owner's":      {grant(repoA, policy.Read), grant("github.com/savid/*", policy.Read), true},
+		"another action":          {grant(repoA, policy.Push, "*"), grant(repoA, policy.Merge, "main"), true},
+		"while the repo's public": {public, grant(repoA, policy.Read), true},
+	} {
+		tc.ask.Ask = true
+
+		if err := policy.Overridden([]policy.Grant{tc.ask, tc.standing}); (err == nil) != tc.ok {
+			t.Errorf("%s: %v, want ok %v", name, err, tc.ok)
+		}
+	}
+}
+
+// Git asks for push access before it says that it pushes a tag.
+func TestPushingATag(t *testing.T) {
+	t.Parallel()
+
+	release := func(r *policy.Request) {
+		r.Grants = []policy.Grant{{Repos: []string{repoA}, Can: []policy.Action{policy.Release}}}
+	}
+
+	for need, want := range map[policy.Need]policy.Verdict{
+		push(repoA, ""):                              policy.Allow,
+		push(repoB, ""):                              policy.Refuse,
+		push(repoA, "main"):                          policy.Refuse,
+		push(repoA, policy.AnyBranch):                policy.Refuse,
+		{Action: policy.Release, Repo: repoA}:        policy.Allow,
+		{Action: policy.Merge, Repo: repoA, Ref: ""}: policy.Refuse,
+	} {
+		if d := decide(release, need); d.Verdict != want {
+			t.Errorf("%+v: %+v, want verdict %d", need, d, want)
 		}
 	}
 }

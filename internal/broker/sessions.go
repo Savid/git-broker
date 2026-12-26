@@ -82,6 +82,17 @@ func (b *Broker) IssueToken(ctx context.Context, login, machine string, only pol
 		life = b.opt.TokenLife
 	}
 
+	// Anyone who reaches git-broker can send a wrong login. It must not hold
+	// up the writes of others.
+	var known bool
+	if err := b.read.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM accounts WHERE hash = ?)", hashed(login)).Scan(&known); err != nil {
+		return "", Token{}, err
+	}
+
+	if !known {
+		return "", Token{}, ErrUnauthenticated
+	}
+
 	secret, hash := newSecret("gbt_")
 
 	var token Token

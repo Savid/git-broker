@@ -103,7 +103,8 @@ type Handler interface {
 	RevokeAccount(ctx context.Context, req OptReason, params RevokeAccountParams) (*Limit, error)
 	// RevokeApproval implements revokeApproval operation.
 	//
-	// Needs the `manage` right. A request that relies on it is cut off.
+	// Needs the `manage` right. A request that relies on it is cut off, even if the access was spent or
+	// ran out since the request began.
 	//
 	// POST /api/v1/approvals/{id}/revoke
 	RevokeApproval(ctx context.Context, params RevokeApprovalParams) error
@@ -133,7 +134,7 @@ type Handler interface {
 	// Needs the `events` right. Server-sent events, each with its ID and its type. To miss nothing,
 	// reconnect with the last ID you saw in `Last-Event-ID`, as browsers do by themselves, or in `after`.
 	// Without either, the stream starts with what happens next. An ID past the newest event gets a 409:
-	// the log was restored from a backup.
+	// the log was restored from a backup, and IDs are used again. Then read it again from 0.
 	//
 	// The first event is always `stream.ready`, whose ID is where the stream starts: keep it, so that you
 	// can catch up even if you are cut off before anything happens. A `: ping` comment keeps idle
