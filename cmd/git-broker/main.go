@@ -24,6 +24,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -249,6 +251,19 @@ func (c client) token(ctx context.Context, args []string, stdout io.Writer) erro
 		return err
 	}
 
+	// An unset variable in a script must not mean the full token.
+	empty := ""
+
+	fs.Visit(func(f *flag.Flag) {
+		if f.Value.String() == "" {
+			empty = f.Name
+		}
+	})
+
+	if empty != "" {
+		return fmt.Errorf("-%s is empty", empty)
+	}
+
 	if *only == "" && *life == "" {
 		t, err := c.current(ctx)
 		if err == nil {
@@ -439,21 +454,60 @@ func setup(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 
-	reach := "git goes"
+	reach, err := setupGH(ctx, host, stdout)
+	if err == nil {
+		fmt.Fprintf(stdout, "%s through %s as %s\n", reach, c.URL, me.Account)
+	}
+
+	return err
+}
+
+// setupGH points gh at git-broker, and returns what goes through it.
+func setupGH(ctx context.Context, host string, stdout io.Writer) (string, error) {
+	const gitOnly = "git goes"
 
 	if strings.Contains(host, ":") {
 		fmt.Fprintln(stdout, "gh is not set up: it only talks to git-broker on port 443")
-	} else if _, err = exec.LookPath("gh"); err == nil {
-		if err = pass(ctx, "gh", "config", "set", "api_host", host, "--host", server); err != nil {
-			return fmt.Errorf("gh config: %w", err)
-		}
 
-		reach = "git and gh go"
-	} else {
-		fmt.Fprintln(stdout, "gh is not installed: run setup again once it is, or it goes around git-broker")
+		return gitOnly, nil
 	}
 
-	fmt.Fprintf(stdout, "%s through %s as %s\n", reach, c.URL, me.Account)
+	if path, _ := exec.LookPath("gh"); path == "" {
+		fmt.Fprintln(stdout, "gh is not installed: run setup again once it is, or it goes around git-broker")
+
+		return gitOnly, nil
+	}
+
+	if err := checkGH(ctx); err != nil {
+		return "", err
+	}
+
+	if err := pass(ctx, "gh", "config", "set", "api_host", host, "--host", server); err != nil {
+		return "", fmt.Errorf("gh config: %w", err)
+	}
+
+	return "git and gh go", nil
+}
+
+var ghVersion = regexp.MustCompile(`gh version (\d+)\.(\d+)`)
+
+// checkGH refuses a gh that does not know api_host. It would go straight to
+// GitHub.
+func checkGH(ctx context.Context) error {
+	out, err := exec.CommandContext(ctx, "gh", "--version").Output()
+	if err != nil {
+		return fmt.Errorf("gh --version: %w", err)
+	}
+
+	m := ghVersion.FindSubmatch(out)
+	if m == nil {
+		return nil // built from source
+	}
+
+	major, _ := strconv.Atoi(string(m[1]))
+	if minor, _ := strconv.Atoi(string(m[2])); major < 2 || major == 2 && minor < 100 {
+		return fmt.Errorf("gh %s.%s goes around git-broker: install 2.100 or newer, then run setup again", m[1], m[2])
+	}
 
 	return nil
 }
