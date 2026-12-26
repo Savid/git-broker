@@ -102,16 +102,26 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // Certificate is a TLS certificate that is read again when its file changes,
 // so that renewing it needs no restart.
 type Certificate struct {
+	log               *slog.Logger
 	certFile, keyFile string
 
 	mu     sync.Mutex
 	loaded *tls.Certificate
 	at     time.Time // the file's time when it was read
+	// problem is what was last logged about it, and when.
+	problem string
+	warned  time.Time
 }
 
+const (
+	// expiresSoon is when to start warning that a certificate runs out.
+	expiresSoon = 14 * 24 * time.Hour
+	warnEvery   = time.Hour
+)
+
 // LoadCertificate reads a certificate and its key from PEM files.
-func LoadCertificate(certFile, keyFile string) (*Certificate, error) {
-	c := &Certificate{certFile: certFile, keyFile: keyFile}
+func LoadCertificate(log *slog.Logger, certFile, keyFile string) (*Certificate, error) {
+	c := &Certificate{log: log, certFile: certFile, keyFile: keyFile}
 	_, err := c.get(nil)
 
 	return c, err
@@ -130,10 +140,32 @@ func (c *Certificate) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 		}
 	}
 
-	// A renewal can be half written: keep the old one until it is whole.
-	if c.loaded != nil {
-		return c.loaded, nil
+	if c.loaded == nil {
+		return nil, fmt.Errorf("certificate: %w", err)
 	}
 
-	return nil, fmt.Errorf("certificate: %w", err)
+	c.warn(err)
+
+	// A renewal can be half written: keep the old one until it is whole.
+	return c.loaded, nil
+}
+
+// warn says that the certificate needs someone's attention: at once when
+// something new is wrong with it, and then every hour.
+func (c *Certificate) warn(err error) {
+	problem := ""
+	if time.Until(c.loaded.Leaf.NotAfter) < expiresSoon {
+		problem = "the certificate runs out soon"
+	}
+
+	if err != nil {
+		problem = "the new certificate cannot be read, so the old one stays in use: " + err.Error()
+	}
+
+	if problem == "" || problem == c.problem && time.Since(c.warned) < warnEvery {
+		return
+	}
+
+	c.problem, c.warned = problem, time.Now()
+	c.log.Error(problem, "expires", c.loaded.Leaf.NotAfter)
 }

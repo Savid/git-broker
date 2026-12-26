@@ -1,6 +1,7 @@
 package httpd_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -15,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,7 +64,13 @@ func TestCertificateIsReadAgain(t *testing.T) {
 
 	dir := t.TempDir()
 
-	cert, err := httpd.LoadCertificate(write(t, dir, "old", time.Hour))
+	var log bytes.Buffer
+
+	load := func(cert, key string) (*httpd.Certificate, error) {
+		return httpd.LoadCertificate(slog.New(slog.NewTextHandler(&log, nil)), cert, key)
+	}
+
+	cert, err := load(write(t, dir, "old", time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,5 +120,10 @@ func TestCertificateIsReadAgain(t *testing.T) {
 
 	if err = <-done; err != nil {
 		t.Error(err)
+	}
+
+	// Someone has to hear of both before the old one runs out.
+	if !strings.Contains(log.String(), "cannot be read") || !strings.Contains(log.String(), "runs out soon") {
+		t.Errorf("logged %q", log.String())
 	}
 }

@@ -23,21 +23,21 @@ func TestRequestID(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	// A proxy's ID is kept and echoed.
+	// An ID the client sends is ignored: it could copy another request's.
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 	req.Header.Set(requestIDHeader, "proxy-123")
 	h.ServeHTTP(rec, req)
 
-	if got := rec.Header().Get(requestIDHeader); got != "proxy-123" {
-		t.Errorf("echoed %q, want proxy-123", got)
+	if got := rec.Header().Get(requestIDHeader); got == "proxy-123" || got == "" {
+		t.Errorf("echoed %q", got)
 	}
 
 	var line struct {
 		RequestID string `json:"requestId"`
 	}
-	if err := json.Unmarshal(buf.Bytes(), &line); err != nil || line.RequestID != "proxy-123" {
-		t.Errorf("logged %s (%v), want requestId proxy-123", buf.String(), err)
+	if err := json.Unmarshal(buf.Bytes(), &line); err != nil || line.RequestID == "proxy-123" {
+		t.Errorf("logged %s (%v)", buf.String(), err)
 	}
 
 	// Without one, a fresh ID is made, echoed and logged.

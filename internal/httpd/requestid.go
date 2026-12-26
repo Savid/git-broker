@@ -8,8 +8,8 @@ import (
 	"net/http"
 )
 
-// requestIDHeader is the header a proxy in front of the daemon sets, and the
-// one the daemon echoes back so a person can quote the ID from a response.
+// requestIDHeader is where an answer names its request, so that a person can
+// find it in the log.
 const requestIDHeader = "X-Request-Id"
 
 type requestIDKey struct{}
@@ -21,16 +21,12 @@ func RequestID(ctx context.Context) string {
 	return id
 }
 
-// withRequestID gives every request an ID: the proxy's when it sent one,
-// otherwise a fresh one. The ID rides on the context, so every log line the
-// handler writes carries it, and is echoed in the response.
+// withRequestID gives every request a new ID. One that the client sent is
+// ignored, or it could copy another's. The ID rides on the context, so every
+// log line the handler writes carries it, and the answer names it.
 func withRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.Header.Get(requestIDHeader)
-		if id == "" || len(id) > 128 {
-			id = newRequestID()
-		}
-
+		id := newRequestID()
 		w.Header().Set(requestIDHeader, id)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id)))
 	})
