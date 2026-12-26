@@ -46,6 +46,8 @@ CREATE TABLE limits (
 	until      INTEGER NOT NULL
 ) STRICT;
 
+CREATE INDEX limits_by_target ON limits (on_kind, on_id);
+
 CREATE TABLE approvals (
 	id           INTEGER PRIMARY KEY AUTOINCREMENT,
 	account      TEXT NOT NULL,

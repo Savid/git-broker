@@ -31,6 +31,7 @@ import (
 	"github.com/savid/git-broker/internal/server"
 	"github.com/savid/git-broker/internal/signing"
 	"github.com/savid/git-broker/internal/testutil/fakegithub"
+	"github.com/savid/git-broker/pkg/policy"
 )
 
 const (
@@ -72,6 +73,8 @@ func TestMain(m *testing.M) {
 type options struct {
 	hold      time.Duration
 	tokenLife time.Duration
+	// wrap puts something in front of the fake GitHub.
+	wrap func(http.Handler) http.Handler
 }
 
 // lab is a running git-broker with a fake GitHub behind it.
@@ -136,7 +139,12 @@ func newLab(t *testing.T, opt options) *lab {
 		}
 	}
 
-	fake := httptest.NewServer(l.github)
+	upstream := http.Handler(l.github)
+	if opt.wrap != nil {
+		upstream = opt.wrap(upstream)
+	}
+
+	fake := httptest.NewServer(upstream)
 	t.Cleanup(fake.Close)
 
 	api, err := url.Parse(fake.URL)
@@ -159,12 +167,15 @@ func newLab(t *testing.T, opt options) *lab {
 
 	l.manage = manage
 
+	copies := changes.NewReader(filepath.Join(l.dir, "repos"))
+	t.Cleanup(copies.Close)
+
 	l.gateway = gateway.New(log, gateway.Config{
 		Broker: l.broker, Signer: signer, Machine: machine.ByAddress(), URL: "https://example.com", Hold: opt.hold, Temp: filepath.Join(l.dir, "tmp"),
 		GitHub: github.New(github.Config{
 			Server: "github.com", Web: api, API: api, Uploads: api.JoinPath("/_uploads"), Tokens: filepath.Join(l.dir, "tokens"),
 		}),
-		Changes: &changes.Reader{Dir: filepath.Join(l.dir, "repos")},
+		Changes: copies,
 	})
 
 	return l
@@ -252,6 +263,25 @@ func (c *tool) must(method, path string, body any) {
 }
 
 type dict = map[string]any
+
+var noScope policy.Scope
+
+// breakKeys removes an account's signing key, or makes it impossible to save
+// one if name is empty.
+func (l *lab) breakKeys(name string) {
+	l.t.Helper()
+
+	keys := filepath.Join(l.dir, "keys")
+	if err := os.RemoveAll(filepath.Join(keys, name)); err != nil {
+		l.t.Fatal(err)
+	}
+
+	if name == "" {
+		if err := os.WriteFile(keys, nil, 0o600); err != nil {
+			l.t.Fatal(err)
+		}
+	}
+}
 
 // grants are what the container in these tests may do.
 func grants() []dict {

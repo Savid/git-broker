@@ -22,7 +22,8 @@ type Account struct {
 	// How long a session lasts before it has to be extended.
 	Session string  `json:"session"`
 	Grants  []Grant `json:"grants"`
-	// The public SSH key this account's commits are signed with.
+	// The public SSH key this account's commits are signed with. Empty if its file is missing. Then delete
+	// the account and create it again.
 	SigningKey string    `json:"signingKey"`
 	CreatedAt  time.Time `json:"createdAt"`
 }
@@ -194,7 +195,8 @@ func (s *Action) UnmarshalText(data []byte) error {
 type Answer struct {
 	Decision AnswerDecision `json:"decision"`
 	// Allow the same action, repo and branch for this long, up to 24h. Without it, only this exact request
-	// is allowed, once. A session is always extended by the account's own length.
+	// is allowed, once. A session is always extended by the account's own length. For a branch, that
+	// includes force pushes and deleting it, and merging any pull request into it.
 	For OptDuration `json:"for"`
 }
 
@@ -269,8 +271,8 @@ type Approval struct {
 	Machine string `json:"machine"`
 	// What it asks for, past its grants. The answer covers all of it.
 	Needs []Need `json:"needs"`
-	// Whether it can be allowed once, for this very request. A client that asks ahead of a task can only
-	// be allowed for a while.
+	// Whether it can be allowed once, for this very request. A client that asks ahead of a task, or only
+	// wants to read, can only be allowed for a while.
 	Exact bool `json:"exact"`
 	// What a push or a merge would change, worked out by git-broker from the commits themselves.
 	Changes []Change `json:"changes"`
@@ -717,7 +719,9 @@ type Event struct {
 	Token   OptString `json:"token"`
 	Machine OptString `json:"machine"`
 	// The management login that did it.
-	By       OptString `json:"by"`
+	By OptString `json:"by"`
+	// The approval this is about, or that an allowed request needed. A request can need several, with a
+	// space between them.
 	Approval OptString `json:"approval"`
 	Limit    OptString `json:"limit"`
 	Request  OptInt64  `json:"request"`
@@ -1125,7 +1129,8 @@ type Grant struct {
 	// Repos, or every repo of an owner, including ones created later. Signing takes none.
 	Repos []string `json:"repos"`
 	Can   []Action `json:"can"`
-	// Goes with `push`, and only with it.
+	// Goes with `push` and `merge`, and only with them: the branch that is pushed to, or that a pull
+	// request is merged into.
 	Branches []string `json:"branches"`
 	// Wait for an approval each time.
 	Ask OptBool `json:"ask"`
@@ -1454,7 +1459,8 @@ type Need struct {
 	Action NeedAction `json:"action"`
 	// The server and the repo.
 	Repo OptString `json:"repo"`
-	// The branch, or `*` for an API write that could change any branch.
+	// The branch it pushes to or merges into, or `*` for an API write that could change any branch and for
+	// text that commands a bot.
 	Ref OptString `json:"ref"`
 	// What exactly, such as the commit or the pull request.
 	Detail OptString `json:"detail"`
@@ -2339,7 +2345,8 @@ type Scope struct {
 	// Repos, or every repo of an owner, including ones created later.
 	Repos []string `json:"repos"`
 	Can   []Action `json:"can"`
-	// Branches to push to: a name, a prefix, or `*`. A `!` in front excludes one, and always wins.
+	// Branches to push to and merge into: a name, a prefix, or `*`. A `!` in front excludes one, and
+	// always wins.
 	Branches []string `json:"branches"`
 }
 

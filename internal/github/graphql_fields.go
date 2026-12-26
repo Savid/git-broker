@@ -90,8 +90,10 @@ var sameRepo = fields(map[string]string{
 // links lead to a repo, issue or pull request that may be elsewhere. That
 // includes the way back up: a commit's repository can be a private fork.
 var links = fields(map[string]string{
-	"Repository":  `parent templateRepository`,
-	"PullRequest": `headRepository baseRepository closingIssuesReferences`,
+	"Repository": `parent templateRepository`,
+	// Not closingIssuesReferences: a client could link any issue there by
+	// naming it in the pull request, and read what comes back.
+	"PullRequest": `headRepository baseRepository`,
 	"Issue":       `parent subIssues blockedBy blocking closedByPullRequestsReferences`,
 })
 
@@ -105,9 +107,10 @@ var (
 	linkValues   = words(`databaseId id isFork isPrivate login name nameWithOwner number state url visibility
 		description sshUrl hasIssuesEnabled hasWikiEnabled viewerPermission`)
 	linkLinks = words(`defaultBranchRef repository`)
-	// credentials are values that work without git-broker.
+	// credentials are values that work without git-broker, and the addresses
+	// that the account's owner keeps private.
 	credentials = fields(map[string]string{
-		"Repository": `tempCloneToken`,
+		"Repository": `tempCloneToken viewerDefaultCommitEmail viewerPossibleCommitEmails`,
 		"Commit":     `tarballUrl zipballUrl`,
 	})
 )
@@ -232,6 +235,8 @@ func step(f *ast.Field, in area) (area, bool) {
 	value := schema.Types[f.Definition.Type.Name()].IsLeafType()
 
 	switch {
+	case value && (f.Definition.Type.Name() == "HTML" || strings.HasSuffix(f.Name, "HTML")):
+		return in, false // it shows whether what the text links to exists
 	case f.Name == "__typename":
 		return in, true
 	case isPage(from) && (value || slices.Contains([]string{"nodes", "node", "edges", "pageInfo"}, f.Name)):

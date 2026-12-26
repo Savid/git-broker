@@ -33,6 +33,10 @@ func filter(types []rest.EventType, accounts []string) broker.EventFilter {
 }
 
 func (a *operations) ListEvents(ctx context.Context, params rest.ListEventsParams) (*rest.ListEventsOK, error) {
+	if err := a.Broker.CheckEvent(ctx, params.After.Value); err != nil {
+		return nil, err
+	}
+
 	list, err := a.Broker.Events(ctx, params.After.Value, filter(params.Type, params.Account), params.Limit.Value)
 	if err != nil {
 		return nil, err
@@ -48,6 +52,10 @@ func (a *operations) StreamEvents(ctx context.Context, params rest.StreamEventsP
 	after := params.After
 	if params.LastEventID.Set {
 		after = params.LastEventID
+	}
+
+	if err := a.Broker.CheckEvent(ctx, after.Value); err != nil {
+		return nil, err
 	}
 
 	if !after.Set {

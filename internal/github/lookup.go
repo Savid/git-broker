@@ -9,20 +9,23 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/vektah/gqlparser/v2/ast"
+
+	"github.com/savid/git-broker/pkg/policy"
 )
 
 // object is what a node ID refers to.
 type object struct {
 	Kind string
 	Repo string // the name grants use, or empty
-	// The rest is for pull requests.
-	HeadRepo, Number, Title, Base, Head string
+	// The rest is for pull requests, and for reviews of one.
+	HeadRepo, Number, Title, Base, HeadRef, Head string
 }
 
 func (o object) String() string {
@@ -32,10 +35,12 @@ func (o object) String() string {
 // lookupQuery asks for the repo of every kind of object that has one and that
 // a query may read. Another kind comes back with no repo and is refused.
 var lookupQuery = sync.OnceValue(func() string {
+	const pull = `{ number title baseRefName headRefName headRefOid headRepository { nameWithOwner } }`
+
 	var q strings.Builder
 
-	q.WriteString(`query($id: ID!) { node(id: $id) { __typename ... on Repository { nameWithOwner }` +
-		` ... on PullRequest { number title baseRefName headRefOid headRepository { nameWithOwner } }`)
+	q.WriteString(`query($ids: [ID!]!) { nodes(ids: $ids) { __typename ... on Repository { nameWithOwner }` +
+		` ... on PullRequest ` + pull + ` ... on PullRequestReview { pullRequest ` + pull + ` }`)
 
 	i := 0
 
@@ -54,39 +59,69 @@ var lookupQuery = sync.OnceValue(func() string {
 	return q.String()
 })
 
-// lookup asks GitHub which repo a node belongs to. The answer is not kept: an
-// issue can move to another repo.
-func (c *Client) lookup(ctx context.Context, id string) (object, error) {
+// lookup asks GitHub which repos nodes belong to, all at once. One that GitHub
+// does not know is left out. The answer is not kept: an issue can move to
+// another repo.
+func (c *Client) lookup(ctx context.Context, ids []string) (map[string]object, error) {
 	tokens, err := c.tokens()
 	if err != nil {
-		return object{}, err
+		return nil, err
 	}
 
-	body, err := json.Marshal(request{Query: lookupQuery(), Variables: map[string]any{"id": id}})
-	if err != nil {
-		return object{}, err
-	}
+	found := map[string]object{}
 
+	var failed error
+
+	// Another owner's token may know what the first does not.
 	for _, token := range tokens {
-		var out struct {
-			Data struct {
-				Node map[string]json.RawMessage `json:"node"`
-			} `json:"data"`
+		left := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return found[id].Kind != "" })
+		if len(left) == 0 {
+			return found, nil
 		}
 
-		// Another owner's token may still know it.
-		if callErr := c.call(ctx, http.MethodPost, "/graphql", token, body, &out); callErr != nil {
-			err = callErr
-		} else if out.Data.Node != nil {
-			return c.readObject(out.Data.Node)
+		if err = c.lookupWith(ctx, token, left, found); err != nil {
+			failed = err
 		}
 	}
 
+	if len(found) < len(ids) && failed != nil {
+		return nil, failed
+	}
+
+	return found, nil
+}
+
+func (c *Client) lookupWith(ctx context.Context, token string, ids []string, found map[string]object) error {
+	body, err := json.Marshal(request{Query: lookupQuery(), Variables: map[string]any{"ids": ids}})
 	if err != nil {
-		return object{}, err
+		return err
 	}
 
-	return object{}, refuse("GitHub does not know that ID")
+	var out struct {
+		Data struct {
+			Nodes []map[string]json.RawMessage `json:"nodes"`
+		} `json:"data"`
+	}
+
+	if err = c.call(ctx, http.MethodPost, "/graphql", token, body, &out); err != nil {
+		return err
+	}
+
+	if len(out.Data.Nodes) != len(ids) {
+		return errors.New("GitHub did not answer about every ID")
+	}
+
+	for i, node := range out.Data.Nodes {
+		if node == nil {
+			continue
+		}
+
+		if found[ids[i]], err = c.readObject(node); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (c *Client) readObject(node map[string]json.RawMessage) (object, error) {
@@ -115,8 +150,15 @@ func (c *Client) readObject(node map[string]json.RawMessage) (object, error) {
 	}
 
 	read("__typename", &obj.Kind)
+
+	var pull map[string]json.RawMessage
+
+	read("pullRequest", &pull) // the one a review is for
+	maps.Copy(node, pull)
+
 	read("title", &obj.Title)
 	read("baseRefName", &obj.Base)
+	read("headRefName", &obj.HeadRef)
 	read("headRefOid", &obj.Head)
 	read("nameWithOwner", &full)
 
@@ -161,7 +203,7 @@ func (c *Client) Public(ctx context.Context, repo, token string) (bool, error) {
 		Visibility string `json:"visibility"`
 	}
 
-	err := c.call(ctx, http.MethodGet, "/repos/"+strings.TrimPrefix(repo, c.Server+"/"), token, nil, &out)
+	err := c.call(ctx, http.MethodGet, c.path(repo), token, nil, &out)
 	if errors.Is(err, errNotFound) {
 		return false, nil // the same answer as for a private one
 	}
@@ -178,9 +220,10 @@ type ChangedFile struct {
 	Patch     string `json:"patch"`
 }
 
-// MergeFiles returns what merging exactly m.Head would change.
-func (c *Client) MergeFiles(ctx context.Context, m Merge, token string) ([]ChangedFile, error) {
-	path := "/repos/" + strings.TrimPrefix(m.Repo, c.Server+"/")
+// MergeFiles returns what merging exactly m.Head would change, and what GitHub
+// left out of its answer.
+func (c *Client) MergeFiles(ctx context.Context, m Merge, token string) (files []ChangedFile, missing string, err error) {
+	path := c.path(m.Repo)
 
 	var pull struct {
 		Base struct {
@@ -188,18 +231,78 @@ func (c *Client) MergeFiles(ctx context.Context, m Merge, token string) ([]Chang
 		} `json:"base"`
 	}
 
-	if err := c.call(ctx, http.MethodGet, path+"/pulls/"+m.Number, token, nil, &pull); err != nil {
-		return nil, err
+	if err = c.call(ctx, http.MethodGet, path+"/pulls/"+m.Number, token, nil, &pull); err != nil {
+		return nil, "", err
 	}
 
 	var out struct {
 		Files []ChangedFile `json:"files"`
 	}
 
-	err := c.call(ctx, http.MethodGet, path+"/compare/"+pull.Base.SHA+"..."+m.Head, token, nil, &out)
+	if err = c.call(ctx, http.MethodGet, path+"/compare/"+pull.Base.SHA+"..."+m.Head, token, nil, &out); err != nil {
+		return nil, "", err
+	}
 
-	return out.Files, err
+	hidden := 0
+
+	for _, f := range out.Files {
+		if f.Patch == "" {
+			hidden++
+		}
+	}
+
+	if hidden > 0 {
+		missing = fmt.Sprintf("the diff leaves out %d changed files that are large or not text", hidden)
+	}
+
+	if len(out.Files) >= maxCompared {
+		missing = strings.TrimPrefix(missing+", and ", ", and ") + fmt.Sprintf("GitHub lists only the first %d changed files", maxCompared)
+	}
+
+	return out.Files, missing, nil
 }
+
+// maxCompared is how many files GitHub lists when it compares two commits.
+const maxCompared = 300
+
+// commit returns the commit that a branch, or else a tag, points to now.
+func (c *Client) commit(ctx context.Context, repo, ref string) (string, error) {
+	token, err := c.Token([]policy.Need{{Repo: repo}})
+	if err != nil {
+		return "", err
+	}
+
+	kinds := []string{"heads/", "tags/"}
+
+	for _, kind := range []string{"heads/", "tags/"} {
+		if name, ok := strings.CutPrefix(ref, "refs/"+kind); ok {
+			ref, kinds = name, []string{kind}
+		}
+	}
+
+	if !policy.ValidBranch(ref) {
+		return "", refuse("that is not the name of a branch or a tag")
+	}
+
+	for _, kind := range kinds {
+		var out struct {
+			SHA string `json:"sha"`
+		}
+
+		err = c.call(ctx, http.MethodGet, c.path(repo)+"/commits/"+kind+(&url.URL{Path: ref}).EscapedPath(), token, nil, &out)
+		if err == nil && objectID.MatchString(out.SHA) {
+			return out.SHA, nil
+		}
+
+		if err != nil && !errors.Is(err, errNotFound) {
+			return "", err
+		}
+	}
+
+	return "", refuse("the repo has no such branch or tag")
+}
+
+func (c *Client) path(repo string) string { return "/repos/" + strings.TrimPrefix(repo, c.Server+"/") }
 
 var errNotFound = errors.New("asking GitHub: not found")
 
@@ -217,7 +320,8 @@ func (c *Client) call(ctx context.Context, method, path, token string, body []by
 	}
 	defer func() { _ = res.Body.Close() }()
 
-	if res.StatusCode == http.StatusNotFound {
+	// GitHub answers 422 for a branch that does not exist.
+	if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusUnprocessableEntity {
 		return errNotFound
 	}
 

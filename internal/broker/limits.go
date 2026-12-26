@@ -2,7 +2,6 @@ package broker
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -61,7 +60,18 @@ func (b *Broker) Limits(ctx context.Context) ([]Limit, error) {
 }
 
 func readLimits(ctx context.Context, q querier) ([]Limit, error) {
-	rows, err := q.QueryContext(ctx, "SELECT id, on_kind, on_id, stop, scope, set_by, why, created_at, until FROM limits ORDER BY id")
+	return queryLimits(ctx, q, "")
+}
+
+// limitsOn returns the limits that apply to a client, and none of the others,
+// of which a client can make many.
+func limitsOn(ctx context.Context, q querier, c Client) ([]Limit, error) {
+	return queryLimits(ctx, q, "WHERE on_kind = 'everyone' OR on_kind = 'account' AND on_id = ? OR on_kind = 'session' AND on_id = ? OR on_kind = 'token' AND on_id = ?",
+		c.Account, c.Session, c.Token)
+}
+
+func queryLimits(ctx context.Context, q querier, where string, args ...any) ([]Limit, error) {
+	rows, err := q.QueryContext(ctx, "SELECT id, on_kind, on_id, stop, scope, set_by, why, created_at, until FROM limits "+where+" ORDER BY id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +90,7 @@ func readLimits(ctx context.Context, q querier) ([]Limit, error) {
 			return nil, err
 		}
 
-		if err = json.Unmarshal([]byte(scope), &l.Only); err != nil {
+		if err = strictJSON(scope, &l.Only); err != nil {
 			return nil, err
 		}
 
@@ -98,7 +108,7 @@ func (b *Broker) SetLimit(ctx context.Context, l Limit) (Limit, error) {
 		return l, err
 	}
 
-	err := b.write(ctx, func(t *tx) error {
+	err := b.write(ctx, func(ctx context.Context, t *tx) error {
 		if !l.Until.IsZero() && !t.now.Before(l.Until) {
 			return fmt.Errorf("%w: the limit has already ended", ErrInvalid)
 		}
@@ -168,7 +178,7 @@ func (t *tx) setLimit(ctx context.Context, l Limit) (Limit, error) {
 
 // LiftLimit removes a limit, which gives access back.
 func (b *Broker) LiftLimit(ctx context.Context, by, id string) error {
-	return b.write(ctx, func(t *tx) error {
+	return b.write(ctx, func(ctx context.Context, t *tx) error {
 		list, err := readLimits(ctx, t)
 		if err != nil {
 			return err

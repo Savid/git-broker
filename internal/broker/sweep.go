@@ -39,7 +39,7 @@ func (b *Broker) Sweep(ctx context.Context) error {
 		return err
 	}
 
-	return b.write(ctx, func(t *tx) error {
+	return b.write(ctx, func(ctx context.Context, t *tx) error {
 		if err = t.sweepSessions(ctx); err != nil {
 			return err
 		}

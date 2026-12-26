@@ -2,6 +2,7 @@ package github
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -124,7 +125,7 @@ func (c *Call) readPush(r *http.Request, repo string) error {
 	}
 
 	for _, u := range push.Updates {
-		n := policy.Need{Action: policy.Push, Repo: repo, Digest: digest(u.Old, u.New, u.Ref)}
+		n := policy.Need{Action: policy.Push, Repo: repo}
 
 		if branch, ok := strings.CutPrefix(u.Ref, "refs/heads/"); ok && policy.ValidBranch(branch) {
 			n.Ref = branch
@@ -138,6 +139,8 @@ func (c *Call) readPush(r *http.Request, repo string) error {
 
 		c.need(n)
 	}
+
+	c.seal(fmt.Sprint(push.Updates))
 
 	return nil
 }

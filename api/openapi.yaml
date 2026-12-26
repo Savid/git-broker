@@ -29,6 +29,11 @@ info:
     like `90s`, `30m` or `12h`. Text in requests, such as branch names, pull
     request titles and diffs, is written by agents and others: show it as
     text, never as markup.
+
+
+    A request with a field that is not described here is refused. Answers and
+    events can gain fields, and the log new event types, so ignore those you do
+    not know.
 servers:
   - url: /
     description: The management address
@@ -424,8 +429,10 @@ paths:
       tags: [events]
       summary: Read the log
       description: >-
-        Needs the `events` right. Oldest first. To read on, pass the last
-        event's ID as `after`.
+        Needs the `events` right. Oldest first, 100 at a time unless `limit`
+        says otherwise. To read on, pass the last event's ID as `after`. An
+        `after` past the newest event gets a 409: the log was restored from a
+        backup.
       security:
         - login: [events]
       parameters:
@@ -463,7 +470,8 @@ paths:
         Needs the `events` right. Server-sent events, each with its ID and its
         type. To miss nothing, reconnect with the last ID you saw in
         `Last-Event-ID`, as browsers do by themselves, or in `after`. Without
-        either, the stream starts with what happens next.
+        either, the stream starts with what happens next. An ID past the newest
+        event gets a 409: the log was restored from a backup.
 
 
         The first event is always `stream.ready`, whose ID is where the stream
@@ -583,6 +591,7 @@ components:
       enum: [read, pr, review, push, merge, ci, release, sign]
     Scope:
       type: object
+      additionalProperties: false
       description: A set of repos, actions and branches.
       properties:
         repos:
@@ -598,13 +607,14 @@ components:
         branches:
           type: array
           description: >-
-            Branches to push to: a name, a prefix, or `*`. A `!` in front
-            excludes one, and always wins.
+            Branches to push to and merge into: a name, a prefix, or `*`. A `!`
+            in front excludes one, and always wins.
           items:
             type: string
           examples: [['agent/*'], ['*', '!main']]
     Grant:
       type: object
+      additionalProperties: false
       description: Standing access. What no grant covers is refused.
       required: [can]
       properties:
@@ -619,7 +629,9 @@ components:
             $ref: '#/components/schemas/Action'
         branches:
           type: array
-          description: Goes with `push`, and only with it.
+          description: >-
+            Goes with `push` and `merge`, and only with them: the branch that is
+            pushed to, or that a pull request is merged into.
           items:
             type: string
         ask:
@@ -632,6 +644,7 @@ components:
           description: Leave out private repos.
     AccountSettings:
       type: object
+      additionalProperties: false
       required: [session, grants]
       properties:
         session:
@@ -642,6 +655,7 @@ components:
             $ref: '#/components/schemas/Grant'
     NewAccount:
       type: object
+      additionalProperties: false
       required: [name, session, grants]
       properties:
         name:
@@ -669,7 +683,9 @@ components:
             $ref: '#/components/schemas/Grant'
         signingKey:
           type: string
-          description: The public SSH key this account's commits are signed with.
+          description: >-
+            The public SSH key this account's commits are signed with. Empty if
+            its file is missing. Then delete the account and create it again.
         createdAt:
           type: string
           format: date-time
@@ -729,7 +745,9 @@ components:
           examples: [github.com/savid/a]
         ref:
           type: string
-          description: The branch, or `*` for an API write that could change any branch.
+          description: >-
+            The branch it pushes to or merges into, or `*` for an API write that
+            could change any branch and for text that commands a bot.
         detail:
           type: string
           description: What exactly, such as the commit or the pull request.
@@ -769,7 +787,8 @@ components:
           type: boolean
           description: >-
             Whether it can be allowed once, for this very request. A client
-            that asks ahead of a task can only be allowed for a while.
+            that asks ahead of a task, or only wants to read, can only be
+            allowed for a while.
         changes:
           type: array
           description: >-
@@ -845,6 +864,7 @@ components:
                 type: integer
     Answer:
       type: object
+      additionalProperties: false
       required: [decision]
       properties:
         decision:
@@ -855,9 +875,13 @@ components:
             Allow the same action, repo and branch for this long, up to 24h.
             Without it, only this exact request is allowed, once. A session is
             always extended by the account's own length.
+
+            For a branch, that includes force pushes and deleting it, and
+            merging any pull request into it.
           $ref: '#/components/schemas/Duration'
     Reason:
       type: object
+      additionalProperties: false
       properties:
         why:
           type: string
@@ -865,6 +889,7 @@ components:
           description: Shown to the client and in the log.
     Target:
       type: object
+      additionalProperties: false
       description: What a limit applies to.
       required: [kind]
       properties:
@@ -876,6 +901,7 @@ components:
           description: Missing for everyone.
     NewLimit:
       type: object
+      additionalProperties: false
       description: Has either `stop` or something in `only`.
       required: [on]
       properties:
@@ -1022,6 +1048,9 @@ components:
           description: The management login that did it.
         approval:
           type: string
+          description: >-
+            The approval this is about, or that an allowed request needed. A
+            request can need several, with a space between them.
         limit:
           type: string
         request:

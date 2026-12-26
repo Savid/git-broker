@@ -253,7 +253,7 @@ func (s *AccountSettings) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"grants\"")
 			}
 		default:
-			return d.Skip()
+			return errors.Errorf("unexpected field %q", k)
 		}
 		return nil
 	}); err != nil {
@@ -416,7 +416,7 @@ func (s *Answer) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"for\"")
 			}
 		default:
-			return d.Skip()
+			return errors.Errorf("unexpected field %q", k)
 		}
 		return nil
 	}); err != nil {
@@ -2138,7 +2138,7 @@ func (s *Grant) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"publicOnly\"")
 			}
 		default:
-			return d.Skip()
+			return errors.Errorf("unexpected field %q", k)
 		}
 		return nil
 	}); err != nil {
@@ -3399,7 +3399,7 @@ func (s *NewAccount) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"grants\"")
 			}
 		default:
-			return d.Skip()
+			return errors.Errorf("unexpected field %q", k)
 		}
 		return nil
 	}); err != nil {
@@ -3562,7 +3562,7 @@ func (s *NewLimit) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"for\"")
 			}
 		default:
-			return d.Skip()
+			return errors.Errorf("unexpected field %q", k)
 		}
 		return nil
 	}); err != nil {
@@ -4234,7 +4234,7 @@ func (s *Reason) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"why\"")
 			}
 		default:
-			return d.Skip()
+			return errors.Errorf("unexpected field %q", k)
 		}
 		return nil
 	}); err != nil {
@@ -4464,7 +4464,7 @@ func (s *Scope) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"branches\"")
 			}
 		default:
-			return d.Skip()
+			return errors.Errorf("unexpected field %q", k)
 		}
 		return nil
 	}); err != nil {
@@ -4904,7 +4904,7 @@ func (s *Target) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"id\"")
 			}
 		default:
-			return d.Skip()
+			return errors.Errorf("unexpected field %q", k)
 		}
 		return nil
 	}); err != nil {

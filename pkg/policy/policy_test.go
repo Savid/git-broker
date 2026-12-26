@@ -113,6 +113,45 @@ func TestRefusalKeepsTitles(t *testing.T) {
 	}
 }
 
+// Branches limit merges as they do pushes.
+func TestMergesGoIntoGrantedBranches(t *testing.T) {
+	t.Parallel()
+
+	merge := func(ref string) policy.Need { return policy.Need{Action: policy.Merge, Repo: repoA, Ref: ref} }
+	grant := func(ask bool, branches ...string) func(*policy.Request) {
+		return func(r *policy.Request) {
+			r.Grants = []policy.Grant{{Repos: []string{repoA}, Can: []policy.Action{policy.Merge}, Branches: branches, Ask: ask}}
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		change func(*policy.Request)
+		ref    string
+		want   policy.Verdict
+	}{
+		"into its branch":              {grant(false, "agent/*"), "agent/x", policy.Allow},
+		"into another":                 {grant(false, "agent/*"), "main", policy.Refuse},
+		"asks for its branch":          {grant(true, "main"), "main", policy.Ask},
+		"cannot ask for another":       {grant(true, "main"), "release", policy.Refuse},
+		"a bot, with some branches":    {grant(false, "agent/*"), policy.AnyBranch, policy.Ask},
+		"a bot, with every branch":     {grant(false, "*"), policy.AnyBranch, policy.Allow},
+		"a bot asks":                   {grant(true, "main"), policy.AnyBranch, policy.Ask},
+		"no branch named is no branch": {grant(false, "agent/*"), "", policy.Refuse},
+	} {
+		if d := decide(tc.change, merge(tc.ref)); d.Verdict != tc.want {
+			t.Errorf("%s: %+v, want verdict %d", name, d, tc.want)
+		}
+	}
+
+	limited := func(r *policy.Request) {
+		grant(false, "*")(r)
+		r.Limits = []policy.Limit{{On: policy.Target{Kind: policy.OnEveryone}, Only: policy.Scope{Branches: []string{"agent/*"}}}}
+	}
+	if d := decide(limited, merge("main")); d.Verdict != policy.Refuse {
+		t.Errorf("past a limit on branches: %+v", d)
+	}
+}
+
 func TestExclusionWins(t *testing.T) {
 	t.Parallel()
 
@@ -214,7 +253,7 @@ func TestApprovals(t *testing.T) {
 		"for a while, another commit":   {policy.Approval{Needs: []policy.Need{asked}, Until: now.Add(1)}, other, policy.Allow, false},
 		"for a while, another branch":   {policy.Approval{Needs: []policy.Need{asked}, Until: now.Add(1)}, push(repoA, "dev"), policy.Refuse, false},
 		"for a while, another repo":     {policy.Approval{Needs: []policy.Need{asked}, Until: now.Add(1)}, push(repoB, "main"), policy.Ask, false},
-		"for a while, another action":   {policy.Approval{Needs: []policy.Need{asked}, Until: now.Add(1)}, policy.Need{Action: policy.Merge, Repo: repoA}, policy.Ask, false},
+		"for a while, another action":   {policy.Approval{Needs: []policy.Need{asked}, Until: now.Add(1)}, policy.Need{Action: policy.Merge, Repo: repoA, Ref: "main"}, policy.Ask, false},
 		"for a while, but it has ended": {policy.Approval{Needs: []policy.Need{asked}, Until: now}, asked, policy.Ask, false},
 	} {
 		tc.approval.ID = "a-1"
@@ -270,6 +309,7 @@ func TestValidate(t *testing.T) {
 		"no actions":         {policy.Grant{Repos: []string{repoA}}, false},
 		"extend":             {policy.Grant{Repos: []string{repoA}, Can: []policy.Action{policy.Extend}}, false},
 		"push, no branches":  {policy.Grant{Repos: []string{repoA}, Can: []policy.Action{policy.Push}}, false},
+		"merge, no branches": {policy.Grant{Repos: []string{repoA}, Can: []policy.Action{policy.Merge}}, false},
 		"branches, no push":  {policy.Grant{Repos: []string{repoA}, Can: read, Branches: []string{"main"}}, false},
 		"all but one branch": {policy.Grant{Repos: []string{repoA}, Can: []policy.Action{policy.Push}, Branches: []string{"*", "!main"}}, true},
 		"prefix without /":   {policy.Grant{Repos: []string{repoA}, Can: []policy.Action{policy.Push}, Branches: []string{"agent*"}}, false},

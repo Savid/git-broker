@@ -61,25 +61,37 @@ func TestREST(t *testing.T) {
 		{"GET", "/repos/savid/a/pulls", `{"x":1}`, nil},
 
 		{"POST", "/repos/savid/a/issues/1/comments", `{"body":"hi"}`, []string{"pr a", "read a"}},
-		{"POST", "/repos/savid/a/issues/1/comments", `{"body":"@dependabot merge"}`, []string{"merge a", "pr a", "read a"}},
+		{"POST", "/repos/savid/a/issues/1/comments", `{"body":"@dependabot merge"}`, []string{"merge a *", "pr a", "read a"}},
 		{"POST", "/repos/savid/a/issues/1/labels", `["bug"]`, []string{"pr a", "read a"}},
-		{"POST", "/repos/savid/a/issues/1/assignees", `{"assignees":["copilot-swe-agent[bot]"]}`, []string{"merge a", "pr a", "read a"}},
-		{"POST", "/repos/savid/a/issues", `{"title":"t","agent_assignment":{}}`, []string{"merge a", "pr a", "read a"}},
+		{"POST", "/repos/savid/a/issues/1/assignees", `{"assignees":["copilot-swe-agent[bot]"]}`, []string{"merge a *", "pr a", "read a"}},
+		{"POST", "/repos/savid/a/issues", `{"title":"t","agent_assignment":{}}`, []string{"merge a *", "pr a", "read a"}},
 		{"POST", "/repos/savid/a/pulls", `{"head":"agent/x","base":"main"}`, []string{"pr a", "read a"}},
 		{"POST", "/repos/savid/a/pulls", `{"head":"savid:agent/x","base":"main"}`, []string{"pr a", "read a"}},
 		{"POST", "/repos/savid/a/pulls", `{"head":"other:x","base":"main"}`, nil},
 		{"POST", "/repos/savid/a/pulls", `{"head":"x","head_repo":"b","base":"main"}`, nil},
-		{"POST", "/repos/savid/a/pulls/1/reviews", `{"event":"APPROVE"}`, []string{"read a", "review a"}},
-		{"PUT", "/repos/savid/a/pulls/1/merge", `{"sha":"` + sha + `"}`, []string{"merge a", "read a"}},
-		{"PUT", "/repos/savid/a/pulls/1/merge", ``, nil},
-		{"PUT", "/repos/savid/a/pulls/1/merge", `{"commit_message":"\"sha\""}`, nil},
+		{"POST", "/repos/savid/a/pulls/1/reviews", `{"event":"APPROVE","commit_id":"` + sha + `"}`, []string{"read a", "review a"}},
+		{"PATCH", "/repos/savid/a/pulls/1", `{"title":"t"}`, []string{"pr a", "read a"}},
+		{"PATCH", "/repos/savid/a/pulls/1", `{"base":"release"}`, []string{"merge a release", "pr a", "read a"}},
+		{"PATCH", "/repos/savid/a/pulls/1", `{"body":"closes savid/b#1"}`, []string{"pr a", "pr b", "read a", "read b"}},
+		// These do not say what they would change, or can change before a yes.
+		{"PUT", "/repos/savid/a/pulls/1/merge", `{"sha":"` + sha + `"}`, nil},
+		{"PUT", "/repos/savid/a/pulls/1/update-branch", ``, nil},
+		{"POST", "/repos/savid/a/pulls/1/reviews/5/events", `{"event":"APPROVE"}`, nil},
+		{"POST", "/repos/savid/a/pulls/1/reviews", `{"event":"APPROVE"}`, nil},
+		{"POST", "/repos/savid/a/merges", `{"base":"main","head":"agent/x"}`, nil},
+		{"POST", "/repos/savid/a/releases", `{"tag_name":"v1"}`, nil},
+		{"POST", "/repos/savid/a/releases", `{"tag_name":"v1","target_commitish":"agent/x"}`, nil},
+		{"PATCH", "/repos/savid/a/releases/1", `{"target_commitish":"agent/x"}`, nil},
+		{"POST", "/repos/savid/a/actions/workflows/x.yml/dispatches", `{"ref":"nowhere"}`, nil},
+		{"DELETE", "/repos/savid/a/contents/f?branch=main", `{}`, nil},
+		{"POST", "/uploads/repos/savid/a/releases/1/assets?name=x&draft=1", ``, nil},
 		{"PUT", "/repos/savid/a/contents/f", `{"branch":"agent/x"}`, []string{"push a *", "read a"}},
 		{"POST", "/repos/savid/a/git/refs", `{"ref":"refs/heads/agent/x"}`, []string{"push a *", "read a"}},
 		{"PATCH", "/repos/savid/a/git/refs/heads/main", `{"force":true}`, []string{"push a main", "read a"}},
 		{"DELETE", "/repos/savid/a/git/refs/heads/agent%2Fx", ``, []string{"push a agent/x", "read a"}},
 		{"DELETE", "/repos/savid/a/git/refs/tags/v1", ``, []string{"push a *", "read a"}},
-		{"POST", "/repos/savid/a/merges", `{"base":"main","head":"x"}`, []string{"push a *", "read a"}},
-		{"POST", "/repos/savid/a/releases", `{"tag_name":"v1"}`, []string{"read a", "release a"}},
+		{"POST", "/repos/savid/a/merges", `{"base":"main","head":"` + sha + `"}`, []string{"push a *", "read a"}},
+		{"POST", "/repos/savid/a/releases", `{"tag_name":"v1","target_commitish":"` + sha + `"}`, []string{"read a", "release a"}},
 		{"POST", "/uploads/repos/savid/a/releases/1/assets?name=x", ``, []string{"read a", "release a"}},
 		{"POST", "/repos/savid/a/actions/workflows/x.yml/dispatches", `{"ref":"main"}`, []string{"ci a", "read a"}},
 
@@ -101,7 +113,7 @@ func TestREST(t *testing.T) {
 		{"POST", "/repos/savid/a/issues?_method=DELETE", `{}`, nil},
 		{"POST", "/repos/savid/a/issues", `{} {}`, nil},
 	} {
-		call, err := c.ReadREST(rest(t, tc.method, tc.target, tc.body))
+		call, err := c.ReadREST(rest(t, tc.method, tc.target, tc.body), everything)
 		if (err != nil) != (tc.want == nil) {
 			t.Errorf("%s %s %s: %v", tc.method, tc.target, tc.body, err)
 		} else if err == nil && !slices.Equal(wants(call), tc.want) {
@@ -116,7 +128,7 @@ func TestRESTForwardsWhatItChecked(t *testing.T) {
 
 	c, _ := newClient(t)
 
-	call, err := c.ReadREST(rest(t, "POST", "/repos/savid/a/pulls", `{"head":"other:x","head":"mine","n":12345678901234567890}`))
+	call, err := c.ReadREST(rest(t, "POST", "/repos/savid/a/pulls", `{"head":"other:x","head":"mine","n":12345678901234567890}`), everything)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,8 +141,29 @@ func TestRESTForwardsWhatItChecked(t *testing.T) {
 	r.Body = io.NopCloser(strings.NewReader("_method=DELETE"))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	if _, err = c.ReadREST(r); err == nil {
+	if _, err = c.ReadREST(r, everything); err == nil {
 		t.Error("a form was accepted")
+	}
+}
+
+// Rendered HTML shows whether what a text links to exists.
+func TestMediaTypes(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newClient(t)
+
+	for accept, ok := range map[string]bool{
+		"": true, "*/*": true, "application/vnd.github+json": true, "application/vnd.github.v3.diff; charset=utf-8": true,
+		"application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview": true, "application/octet-stream": true,
+		"application/vnd.github.html+json": false, "application/vnd.github.v3.full+json": false,
+		"application/json, application/vnd.github.HTML": false, "text/html": false,
+	} {
+		r := rest(t, "GET", "/repos/savid/a/issues/1", "")
+		r.Header.Set("Accept", accept)
+
+		if _, err := c.ReadREST(r, everything); (err == nil) != ok {
+			t.Errorf("Accept: %s: %v", accept, err)
+		}
 	}
 }
 

@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 	"unicode/utf8"
 )
 
@@ -40,85 +42,211 @@ type Update struct {
 }
 
 const (
-	maxDiff  = 200_000 // bytes
-	maxFiles = 1000
+	maxDiff    = 200_000 // bytes
+	maxFiles   = 1000
+	maxUpdates = 20
+	maxOutput  = 1 << 20 // bytes, of any git command but diff
+	// maxFetch bounds bringing the copy of a repo up to date.
+	maxFetch = 10 * time.Minute
 )
 
 // Reader keeps a bare copy of each repo it is asked about, because an upload
 // holds only what the server does not have yet.
 type Reader struct {
-	// Dir holds the copies.
-	Dir string
+	dir  string
+	stop chan struct{}
 
-	mu sync.Mutex // one fetch into a copy at a time
+	mu      sync.Mutex
+	copies  map[string]chan struct{} // held by the one fetch into a copy
+	fetches sync.WaitGroup
 }
 
-// Read returns what pack would change in the repo at url. dir names the copy.
-func (r *Reader) Read(ctx context.Context, dir, url, token string, updates []Update, pack io.Reader) ([]Change, string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+// NewReader returns a reader that keeps its copies in dir.
+func NewReader(dir string) *Reader {
+	return &Reader{dir: dir, stop: make(chan struct{}), copies: map[string]chan struct{}{}}
+}
 
-	bare := filepath.Join(r.Dir, filepath.FromSlash(dir))
-	if err := os.MkdirAll(bare, 0o700); err != nil {
-		return nil, "", err
+// Close stops the fetches that are still running. Read must not be called
+// after it.
+func (r *Reader) Close() {
+	close(r.stop)
+	r.fetches.Wait()
+}
+
+// Read returns what pack would change in the repo at url, and what it could
+// not show. dir names the copy.
+func (r *Reader) Read(ctx context.Context, dir, url, token string, updates []Update, pack io.Reader) (list []Change, diff, missing string, err error) {
+	if len(updates) > maxUpdates {
+		return nil, "", "", fmt.Errorf("more than %d branches change", maxUpdates)
 	}
 
-	g := git{dir: bare}
-	if _, err := g.run(ctx, nil, "init", "-q", "--bare"); err != nil {
-		return nil, "", err
-	}
-
-	auth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
-	fetch := git{dir: bare, env: []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=" + auth}}
-
-	if _, err := fetch.run(ctx, nil, "fetch", "-q", "--prune", "--no-write-fetch-head", url, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"); err != nil {
-		return nil, "", err
+	bare := filepath.Join(r.dir, filepath.FromSlash(dir))
+	if err = r.refresh(ctx, bare, url, token); err != nil {
+		return nil, "", "", err
 	}
 
 	// The new objects stay out of the copy.
-	aside, err := os.MkdirTemp(r.Dir, "push-")
+	aside, err := os.MkdirTemp(r.dir, "push-")
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	defer func() { _ = os.RemoveAll(aside) }()
 
 	if err = os.Mkdir(filepath.Join(aside, "pack"), 0o700); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 
-	g.env = []string{"GIT_OBJECT_DIRECTORY=" + aside, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(bare, "objects")}
+	g := git{dir: bare, limited: true, env: []string{"GIT_OBJECT_DIRECTORY=" + aside, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(bare, "objects")}}
 
 	if err = g.unpack(ctx, pack); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 
 	return g.compare(ctx, updates)
 }
 
+// refresh brings a copy up to date. The fetch goes on when ctx ends, so that
+// the first push to a large repo leaves a copy for the next one.
+func (r *Reader) refresh(ctx context.Context, bare, url, token string) error {
+	r.mu.Lock()
+
+	busy, ok := r.copies[bare]
+	if !ok {
+		busy = make(chan struct{}, 1)
+		r.copies[bare] = busy
+	}
+	r.mu.Unlock()
+
+	select {
+	case busy <- struct{}{}:
+	case <-ctx.Done():
+		return fmt.Errorf("the copy of the repo is still being fetched: %w", ctx.Err())
+	}
+
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maxFetch)
+	done := make(chan error, 1)
+
+	r.fetches.Go(func() {
+		select {
+		case <-r.stop:
+			cancel()
+		case <-fetchCtx.Done():
+		}
+	})
+	r.fetches.Go(func() {
+		done <- fetch(fetchCtx, bare, url, token)
+
+		cancel()
+		<-busy
+	})
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("the copy of the repo is still being fetched: %w", ctx.Err())
+	}
+}
+
+func fetch(ctx context.Context, bare, url, token string) error {
+	if err := os.MkdirAll(bare, 0o700); err != nil {
+		return err
+	}
+
+	if _, err := (git{dir: bare}).run(ctx, nil, "init", "-q", "--bare"); err != nil {
+		return err
+	}
+
+	auth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
+	g := git{dir: bare, env: []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=" + auth}}
+
+	// A connection that went dead would otherwise hold the copy for good.
+	_, err := g.run(ctx, nil, "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=20", "fetch", "-q", "--prune", "--no-write-fetch-head",
+		url, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
+
+	return err
+}
+
 type git struct {
 	dir string
 	env []string
+	// limited caps git's memory. What a client uploads can unpack to far more
+	// than it sent.
+	limited bool
 }
+
+// maxMemory is what a limited git may use, in KiB.
+const maxMemory = 2 << 20
 
 // run runs git with none of the host's or the user's configuration.
 func (g git) run(ctx context.Context, in io.Reader, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", g.dir}, args...)...) //nolint:gosec // the arguments are commit IDs that were checked and fixed words
+	text, cut, err := g.runUpTo(ctx, maxOutput, in, args...)
+	if err == nil && cut {
+		err = fmt.Errorf("git %s printed too much", args[0])
+	}
+
+	return text, err
+}
+
+// runUpTo stops git once it has printed limit bytes.
+func (g git) runUpTo(ctx context.Context, limit int, in io.Reader, args ...string) (text string, cut bool, err error) {
+	args = append([]string{
+		"-C", g.dir,
+		// Larger files count as binary: they are not read into memory.
+		"-c", "core.bigFileThreshold=1m", "-c", "core.packedGitWindowSize=32m", "-c", "core.packedGitLimit=256m",
+	}, args...)
+
+	name := "git"
+	if g.limited {
+		// Not every system can limit memory. Then the time still is.
+		name, args = "sh", append([]string{"-c", `ulimit -v "$0" 2>/dev/null; exec git "$@"`, strconv.Itoa(maxMemory)}, args...)
+	}
+
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin = in
 	cmd.Env = append([]string{
 		"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1",
 	}, g.env...)
 
-	var stderr bytes.Buffer
+	// git runs helpers that would keep the pipes open after it is killed.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
 
-	cmd.Stderr = &stderr
+	stdout, stderr := &capped{limit: limit}, &capped{limit: 4 << 10, quiet: true}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %.200s", args[0], err, stderr.String())
+	if err = cmd.Run(); err != nil && !stdout.full {
+		return "", false, fmt.Errorf("git: %w: %.200s", errors.Join(err, ctx.Err()), stderr.String())
 	}
 
-	return string(out), nil
+	return stdout.String(), stdout.full, nil
+}
+
+// capped keeps the first bytes written to it. Then it fails, which stops the
+// writer, unless it is quiet.
+type capped struct {
+	strings.Builder
+	limit int
+	quiet bool
+	full  bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	room := c.limit - c.Len()
+	if len(p) <= room {
+		return c.Builder.Write(p)
+	}
+
+	c.full = true
+	_, _ = c.Builder.Write(p[:room])
+
+	if c.quiet {
+		return len(p), nil
+	}
+
+	return room, io.ErrShortWrite
 }
 
 // unpack adds the uploaded objects. A push that only deletes has none.
@@ -133,19 +261,16 @@ func (g git) unpack(ctx context.Context, pack io.Reader) error {
 	return err
 }
 
-func (g git) compare(ctx context.Context, updates []Update) ([]Change, string, error) {
-	var (
-		out  = make([]Change, 0, len(updates))
-		diff strings.Builder
-	)
+func (g git) compare(ctx context.Context, updates []Update) (list []Change, diff, missing string, err error) {
+	hidden := 0
 
 	for _, u := range updates {
 		c := Change{Ref: u.Ref, OldCommit: commit(u.Old), NewCommit: commit(u.New), Files: []File{}}
 
 		if c.NewCommit != "" {
-			from, err := g.base(ctx, c)
-			if err != nil {
-				return nil, "", err
+			from, baseErr := g.base(ctx, c)
+			if baseErr != nil {
+				return nil, "", "", baseErr
 			}
 
 			c.RewritesHistory = c.OldCommit != "" && from != c.OldCommit
@@ -153,22 +278,30 @@ func (g git) compare(ctx context.Context, updates []Update) ([]Change, string, e
 				from = c.OldCommit
 			}
 
-			if c.Files, err = g.files(ctx, from, c.NewCommit); err != nil {
-				return nil, "", err
+			var binary int
+			if c.Files, binary, err = g.files(ctx, from, c.NewCommit); err != nil {
+				return nil, "", "", err
 			}
 
-			text, err := g.run(ctx, nil, "diff", "--no-ext-diff", "--no-textconv", from, c.NewCommit)
-			if err != nil {
-				return nil, "", err
+			hidden += binary
+
+			// One byte more than is kept, so that Cut says it was cut.
+			text, _, diffErr := g.runUpTo(ctx, maxDiff+1-min(len(diff), maxDiff), nil, "diff", "--no-ext-diff", "--no-textconv", from, c.NewCommit)
+			if diffErr != nil {
+				return nil, "", "", diffErr
 			}
 
-			diff.WriteString(text)
+			diff += text
 		}
 
-		out = append(out, c)
+		list = append(list, c)
 	}
 
-	return out, Cut(diff.String()), nil
+	if hidden > 0 {
+		missing = fmt.Sprintf("the diff leaves out %d changed files that are large or not text", hidden)
+	}
+
+	return list, Cut(diff), missing, nil
 }
 
 // base returns the commit to compare with: for a new branch, where it left the
@@ -197,13 +330,14 @@ func (g git) base(ctx context.Context, c Change) (string, error) {
 	return strings.TrimSpace(empty), err
 }
 
-func (g git) files(ctx context.Context, from, to string) ([]File, error) {
+// files lists what changed, and how many of them the diff cannot show.
+func (g git) files(ctx context.Context, from, to string) (files []File, hidden int, err error) {
 	text, err := g.run(ctx, nil, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", from, to)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
-	files := []File{}
+	files = []File{}
 
 	for line := range strings.SplitSeq(strings.TrimSuffix(text, "\x00"), "\x00") {
 		f := strings.SplitN(line, "\t", 3)
@@ -212,15 +346,19 @@ func (g git) files(ctx context.Context, from, to string) ([]File, error) {
 		}
 
 		if len(files) == maxFiles {
-			return nil, fmt.Errorf("more than %d files change", maxFiles)
+			return nil, 0, fmt.Errorf("more than %d files change", maxFiles)
 		}
 
-		added, _ := strconv.Atoi(f[0]) // "-" for a binary file
+		if f[0] == "-" {
+			hidden++
+		}
+
+		added, _ := strconv.Atoi(f[0])
 		deleted, _ := strconv.Atoi(f[1])
 		files = append(files, File{Path: strings.ToValidUTF8(f[2], "�"), Additions: added, Deletions: deleted})
 	}
 
-	return files, nil
+	return files, hidden, nil
 }
 
 func commit(id string) string {

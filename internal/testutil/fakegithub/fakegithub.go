@@ -163,6 +163,14 @@ func (s *Server) Git(full string, args ...string) (string, error) {
 	return s.run(nil, append([]string{"-C", s.path(full)}, args...)...)
 }
 
+// Retarget points a pull request at another branch, as its author can.
+func (s *Server) Retarget(full string, number int, base string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.repos[strings.ToLower(full)].pulls[number-1].base = base
+}
+
 // Requests returns everything received so far.
 func (s *Server) Requests() []Request {
 	s.mu.Lock()
@@ -362,6 +370,8 @@ func (s *Server) serveREST(w http.ResponseWriter, r *http.Request, body []byte, 
 			"id": 9, "tag_name": "v9", "url": api + r.URL.Path, "assets": []any{},
 			"upload_url": api + "/_uploads" + r.URL.Path + "/assets{?name,label}",
 		})
+	case strings.HasPrefix(tail, "commits/heads/"):
+		s.commit(w, found, strings.TrimPrefix(tail, "commits/heads/"))
 	case strings.HasPrefix(tail, "compare/"):
 		s.compare(w, found, strings.TrimPrefix(tail, "compare/"))
 	case strings.HasPrefix(tail, "pulls/"):
@@ -381,6 +391,17 @@ func (s *Server) serveREST(w http.ResponseWriter, r *http.Request, body []byte, 
 	default:
 		reply(w, http.StatusOK, map[string]any{"path": r.URL.Path})
 	}
+}
+
+func (s *Server) commit(w http.ResponseWriter, r *repo, branch string) {
+	sha := s.Head(r.owner+"/"+r.name, branch)
+	if sha == "" {
+		reply(w, http.StatusUnprocessableEntity, map[string]any{"message": "No commit found for SHA"})
+
+		return
+	}
+
+	reply(w, http.StatusOK, map[string]any{"sha": sha})
 }
 
 func (r *repo) pull(number string) *pull {

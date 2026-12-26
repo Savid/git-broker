@@ -7,10 +7,12 @@
 package github
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -34,17 +36,21 @@ type Call struct {
 	Push *Push
 	// Merge is set when the call merges a pull request.
 	Merge *Merge
-	// Found are the repos GitHub named when asked about an ID. The client may
-	// not know them.
-	Found []string
 	// Write describes an API write for whoever approves it.
 	Write *Write
+	// facts are what was looked up for the call, and shown to whoever
+	// approves it.
+	facts string
 }
 
 // Merge names a pull request and the exact commit a merge would take from it.
 type Merge struct {
-	Repo, Number, Head string
+	Repo, Number, Base, Head string
 }
+
+// MayRead reports whether the client can read a repo now, without asking. It
+// decides what a client learns from an ID.
+type MayRead func(ctx context.Context, repo string) (bool, error)
 
 // Write is an API write in words a person can check.
 type Write struct {
@@ -61,12 +67,16 @@ func (c *Call) need(n policy.Need) {
 
 // RefusedError is a request that no account may make. Its text is safe to log: it
 // never quotes the request's own content.
-type RefusedError struct{ Reason string }
+type RefusedError struct {
+	Reason string
+	// Log is the reason for the log, if the client must not know it.
+	Log string
+}
 
 func (r RefusedError) Error() string { return r.Reason }
 
 func refuse(format string, args ...any) error {
-	return RefusedError{fmt.Sprintf(format, args...)}
+	return RefusedError{Reason: fmt.Sprintf(format, args...)}
 }
 
 // Config says where GitHub is.
@@ -110,6 +120,21 @@ func (c *Client) repo(owner, name string) (string, error) {
 	return strings.ToLower(c.Server + "/" + owner + "/" + name), nil
 }
 
+// CheckRepo refuses a name that is not exactly one repo on this server.
+func (c *Client) CheckRepo(full string) error {
+	parts := strings.Split(full, "/")
+	if len(parts) != 3 || parts[0] != c.Server {
+		return refuse("that is not a repo name")
+	}
+
+	name, err := c.repo(parts[1], parts[2])
+	if err == nil && name != full {
+		return refuse("that is not a repo name")
+	}
+
+	return err
+}
+
 // Token returns the real token for a call. Each owner can have its own, so
 // that GitHub enforces the repo list too. A call that spans two tokens is
 // refused, because it would run with only one of them.
@@ -151,7 +176,8 @@ func (c *Client) Token(needs []policy.Need) (string, error) {
 	return all[0], nil
 }
 
-// tokens returns every distinct token, for calls that name no owner.
+// tokens returns every distinct token, the default one first, for calls that
+// name no owner.
 func (c *Client) tokens() ([]string, error) {
 	entries, err := os.ReadDir(c.Tokens)
 	if err != nil {
@@ -166,7 +192,9 @@ func (c *Client) tokens() ([]string, error) {
 			return nil, fmt.Errorf("GitHub tokens: %w", readErr)
 		}
 
-		if !slices.Contains(all, t) {
+		if e.Name() == "default" {
+			all = append([]string{t}, all...)
+		} else if !slices.Contains(all, t) {
 			all = append(all, t)
 		}
 	}
@@ -215,11 +243,53 @@ func digest(parts ...string) string {
 // Bots act with their own access, so telling one to do something can go past
 // what the account may do. Text that commands one also needs merge access.
 var (
-	botMention = regexp.MustCompile(`(?i)(^|[^\w/.-])@(dependabot|renovate|mergify|mergifyio|copilot|claude|codex|cursor|coderabbitai|greptileai|github-actions)\b`)
+	botMention = regexp.MustCompile(`(?i)(^|\W)@(dependabot|renovate|mergify|mergifyio|copilot|claude|codex|cursor|coderabbitai|greptileai|github-actions)\b`)
 	botCommand = regexp.MustCompile(`(?m)^\s*/[a-z][\w-]*(\s|$)`)
 	botName    = regexp.MustCompile(`(?i)^(copilot|copilot-[\w-]+|.*\[bot\])$`)
 )
 
 func commandsBot(text string) bool {
+	text = plainText(text)
+
 	return botMention.MatchString(text) || botCommand.MatchString(text) || botName.MatchString(text)
+}
+
+// plainText undoes ways to write a character that GitHub also undoes.
+func plainText(text string) string {
+	return strings.ReplaceAll(html.UnescapeString(text), "\r", "\n")
+}
+
+// closing matches words that close an issue of a named repo once a pull
+// request or a commit with them reaches the default branch.
+var closing = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[\s:*_(\[<"'-]{0,9}` +
+	`(?:https?://[\w.:-]+/)?([\w.-]+)/([\w.-]+)(?:#|/(?:issues|pull)/)\d`)
+
+// closes returns the other repos whose issues text would link to and close.
+func (c *Client) closes(text, own string) []string {
+	var out []string
+
+	for _, m := range closing.FindAllStringSubmatch(plainText(text), -1) {
+		if repo, err := c.repo(m[1], m[2]); err == nil && repo != own && !slices.Contains(out, repo) {
+			out = append(out, repo)
+		}
+	}
+
+	return out
+}
+
+// needToClose adds what closing other repos' issues takes.
+func (c *Call) needToClose(repos []string) {
+	for _, repo := range repos {
+		c.need(policy.Need{Action: policy.Read, Repo: repo})
+		c.need(policy.Need{Action: policy.PR, Repo: repo, Detail: "close an issue from another repo"})
+	}
+}
+
+// seal ties every need of a write to exactly this request and to what was
+// looked up for it, so that a yes to one covers no other.
+func (c *Call) seal(parts ...string) {
+	id := digest(parts...)
+	for i := range c.Needs {
+		c.Needs[i].Digest = id
+	}
 }

@@ -170,6 +170,11 @@ func TestGitHubMovesWhileAPushWaits(t *testing.T) {
 		t.Errorf("push went over a newer commit:\n%s", r.out)
 	}
 
+	// GitHub says so with a 200.
+	if e := savid.events("request.finished"); e[len(e)-1].Reason != "GitHub refused the push" {
+		t.Errorf("logged %+v", e[len(e)-1])
+	}
+
 	if got := l.github.Head("savid/a", "main"); got != theirs {
 		t.Errorf("main is %s, want %s", got, theirs)
 	}
@@ -183,7 +188,7 @@ func TestApprovalForAWhile(t *testing.T) {
 	c := l.container(agentIP, savid.account("container", "12h", grants()))
 	c.clone()
 
-	ask := c.start("git-broker ask savid/a merge push:main")
+	ask := c.start("git-broker ask savid/a merge:main push:main")
 	id := savid.waiting().ID
 
 	// What was asked ahead names no commit, so it needs a time.

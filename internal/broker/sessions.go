@@ -68,6 +68,9 @@ func (b *Broker) Sessions(ctx context.Context) ([]Session, error) {
 	return list, rows.Err()
 }
 
+// maxTokens is how many working tokens one session can have.
+const maxTokens = 100
+
 // IssueToken exchanges an account's login for a token that works only from
 // machine. only narrows the token, and cannot widen it. life shortens it.
 func (b *Broker) IssueToken(ctx context.Context, login, machine string, only policy.Scope, life time.Duration) (string, Token, error) {
@@ -83,7 +86,7 @@ func (b *Broker) IssueToken(ctx context.Context, login, machine string, only pol
 
 	var token Token
 
-	err := b.write(ctx, func(t *tx) error {
+	err := b.write(ctx, func(ctx context.Context, t *tx) error {
 		var name string
 
 		err := t.QueryRowContext(ctx, "SELECT name FROM accounts WHERE hash = ?", hashed(login)).Scan(&name)
@@ -128,6 +131,15 @@ func (b *Broker) IssueToken(ctx context.Context, login, machine string, only pol
 }
 
 func (t *tx) addToken(ctx context.Context, c Client, hash string, until time.Time) (Token, error) {
+	var working int
+	if err := t.QueryRowContext(ctx, "SELECT count(*) FROM tokens WHERE session = ? AND revoked = 0 AND until > ?", c.Session, t.now.UnixMilli()).Scan(&working); err != nil {
+		return Token{}, err
+	}
+
+	if working >= maxTokens {
+		return Token{}, RefusedError{fmt.Sprintf("this session already has %d tokens; wait for some to end", working)}
+	}
+
 	res, err := t.ExecContext(ctx, "INSERT INTO tokens (hash, session, machine, until) VALUES (?, ?, ?, ?)", hash, c.Session, c.Machine, until.UnixMilli())
 	if err != nil {
 		return Token{}, err
@@ -148,7 +160,7 @@ func (t *tx) addToken(ctx context.Context, c Client, hash string, until time.Tim
 // and whoever stopped it has lifted that since. One that ran out stays shut:
 // its next request asks to extend it.
 func (t *tx) openSession(ctx context.Context, a Account, c Client) error {
-	limits, err := readLimits(ctx, t)
+	limits, err := limitsOn(ctx, t, c)
 	if err != nil {
 		return err
 	}
@@ -230,7 +242,7 @@ func (b *Broker) Authenticate(ctx context.Context, secret, machine string) (Clie
 	c.Token, c.Machine = showID(tokenID, id), machine
 
 	if bound != machine {
-		err = b.write(ctx, func(t *tx) error {
+		err = b.write(ctx, func(ctx context.Context, t *tx) error {
 			_, logErr := t.event(ctx, Event{Type: TokenRefused, Reason: "it was made for " + bound}.of(c))
 
 			return logErr
@@ -250,7 +262,7 @@ func (b *Broker) RevokeToken(ctx context.Context, by, id string) error {
 		return err
 	}
 
-	return b.write(ctx, func(t *tx) error {
+	return b.write(ctx, func(ctx context.Context, t *tx) error {
 		var session, account string
 
 		if scanErr := t.QueryRowContext(ctx, "SELECT s.id, s.account FROM tokens t JOIN sessions s ON s.id = t.session WHERE t.id = ? AND t.revoked = 0", n).Scan(&session, &account); scanErr != nil {
@@ -285,7 +297,7 @@ func (b *Broker) revoke(ctx context.Context, by, why string, on policy.Target, e
 		why = "revoked"
 	}
 
-	err := b.write(ctx, func(t *tx) error {
+	err := b.write(ctx, func(ctx context.Context, t *tx) error {
 		var one int
 		if err := t.QueryRowContext(ctx, exists, on.ID).Scan(&one); err != nil {
 			return notFound(err, on.String())

@@ -75,7 +75,7 @@ func (x *executor) shape(v any, set ast.SelectionSet) any {
 	case []object:
 		out := []any{}
 		for _, e := range t {
-			out = append(out, x.pick(e, set))
+			out = append(out, x.shape(e, set))
 		}
 
 		return out
@@ -107,6 +107,16 @@ func (x *executor) root(name string, args map[string]any) any {
 		id, _ := args["id"].(string)
 
 		return x.node(id)
+	case "nodes":
+		ids, _ := args["ids"].([]any)
+		out := []object{}
+
+		for _, v := range ids {
+			id, _ := v.(string)
+			out = append(out, x.node(id))
+		}
+
+		return out
 	case "__type":
 		// What gh asks about. The answers match github.com.
 		return object{"fields": []object{
@@ -170,6 +180,10 @@ func (x *executor) node(id string) object {
 		return x.repo(r)
 	case "I":
 		return x.issue(r, number)
+	case "PRR": // a review of a pull request
+		if p := r.pull(number); p != nil {
+			return object{"__typename": "PullRequestReview", "id": id, "repository": x.link(full), "pullRequest": x.pull(r, p)}
+		}
 	case "PR":
 		if p := r.pull(number); p != nil {
 			return x.pull(r, p)
@@ -279,6 +293,12 @@ func (x *executor) mutate(name string, in map[string]any) any {
 	}
 
 	switch name {
+	case "updatePullRequest":
+		full, number, _ := strings.Cut(strings.TrimPrefix(text("pullRequestId"), "PR_"), "_")
+
+		if r := x.s.find(full, x.owners); r != nil && text("baseRefName") != "" {
+			r.pull(number).base = text("baseRefName")
+		}
 	case "createPullRequest":
 		r := x.s.find(strings.TrimPrefix(text("repositoryId"), "R_"), x.owners)
 		if r == nil {

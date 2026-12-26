@@ -56,7 +56,7 @@ func (b *Broker) AddLogin(ctx context.Context, l Login) (string, error) {
 
 	secret, hash := newSecret("gbm_")
 
-	return secret, b.write(ctx, func(t *tx) error {
+	return secret, b.write(ctx, func(ctx context.Context, t *tx) error {
 		var one int
 		if err := t.QueryRowContext(ctx, "SELECT 1 FROM logins WHERE name = ?", l.Name).Scan(&one); !errors.Is(err, sql.ErrNoRows) {
 			return errors.Join(fmt.Errorf("%w: login %s exists", ErrConflict, l.Name), err)
@@ -84,7 +84,7 @@ func joined(rights []Right) string {
 
 // RemoveLogin deletes a management login. Its open streams end.
 func (b *Broker) RemoveLogin(ctx context.Context, name string) error {
-	return b.write(ctx, func(t *tx) error {
+	return b.write(ctx, func(ctx context.Context, t *tx) error {
 		res, err := t.ExecContext(ctx, "DELETE FROM logins WHERE name = ?", name)
 		if err != nil {
 			return err
@@ -151,7 +151,7 @@ func (b *Broker) AuthenticateLogin(ctx context.Context, secret, machine string) 
 	}
 
 	if l.Machine != machine {
-		err = b.write(ctx, func(t *tx) error {
+		err = b.write(ctx, func(ctx context.Context, t *tx) error {
 			_, logErr := t.event(ctx, Event{Type: LoginRefused, By: l.Name, Machine: machine, Reason: "it works only from " + l.Machine})
 
 			return logErr

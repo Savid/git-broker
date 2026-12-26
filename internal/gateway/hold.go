@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/savid/git-broker/internal/broker"
@@ -45,15 +46,25 @@ func (x *exchange) hold(ask []policy.Need, details func() broker.Details) error 
 	return broker.RefusedError{Reason: fmt.Sprintf("%s was not allowed (%s is %s)", ask[0], id, status)}
 }
 
+// maxShown is how much of a request's body an approval shows.
+const maxShown = 64 << 10
+
 // details works out what the request would change, for whoever answers. If it
 // cannot, it says so, and the question is still asked.
 func (x *exchange) details() broker.Details {
 	d := broker.Details{Request: (*broker.APIRequest)(x.call.Write)}
 
-	if d.Request != nil && len(d.Request.Body) > 64<<10 {
+	var notes []string
+
+	if d.Request != nil && len(d.Request.Body) > maxShown {
 		cut := *d.Request
-		cut.Body = cut.Body[:64<<10] + " [cut]"
+		cut.Body = cut.Body[:maxShown] + " [cut]"
 		d.Request = &cut
+		notes = append(notes, "the request is longer than what is shown")
+	}
+
+	if d.Request != nil && x.call.Merge == nil && slices.ContainsFunc(x.call.Needs, func(n policy.Need) bool { return n.Action == policy.Push }) {
+		notes = append(notes, "this changes a branch through the API, and git-broker shows the request, not what it changes")
 	}
 
 	ctx, cancel := context.WithTimeout(x.r.Context(), readDetails)
@@ -70,8 +81,15 @@ func (x *exchange) details() broker.Details {
 
 	if err != nil {
 		x.log.WarnContext(ctx, "could not work out the changes", "error", err)
-		d.Note = "git-broker could not work out the changes"
+
+		notes = append(notes, "git-broker could not work out the changes")
 	}
+
+	if d.Note != "" {
+		notes = append(notes, d.Note)
+	}
+
+	d.Note = strings.Join(notes, "; ")
 
 	return d
 }
@@ -99,7 +117,7 @@ func (x *exchange) pushDetails(ctx context.Context, d *broker.Details) error {
 	}
 
 	address := strings.TrimSuffix(x.GitHub.Web.String(), "/") + "/" + strings.TrimPrefix(repo, x.GitHub.Server+"/")
-	d.Changes, d.Diff, err = x.Changes.Read(ctx, repo, address, token, updates, kept.File)
+	d.Changes, d.Diff, d.Note, err = x.Changes.Read(ctx, repo, address, token, updates, kept.File)
 
 	return errors.Join(err, kept.rewind())
 }
@@ -110,12 +128,12 @@ func (x *exchange) mergeDetails(ctx context.Context, d *broker.Details) error {
 		return err
 	}
 
-	files, err := x.GitHub.MergeFiles(ctx, *x.call.Merge, token)
+	files, missing, err := x.GitHub.MergeFiles(ctx, *x.call.Merge, token)
 	if err != nil {
 		return err
 	}
 
-	c := changes.Change{Ref: "pull request #" + x.call.Merge.Number, NewCommit: x.call.Merge.Head, Files: []changes.File{}}
+	c := changes.Change{Ref: "pull request #" + x.call.Merge.Number + " into " + x.call.Merge.Base, NewCommit: x.call.Merge.Head, Files: []changes.File{}}
 
 	var diff strings.Builder
 
@@ -124,7 +142,7 @@ func (x *exchange) mergeDetails(ctx context.Context, d *broker.Details) error {
 		fmt.Fprintf(&diff, "--- %s (%s)\n%s\n", f.Filename, f.Status, f.Patch)
 	}
 
-	d.Changes, d.Diff = []changes.Change{c}, changes.Cut(diff.String())
+	d.Changes, d.Diff, d.Note = []changes.Change{c}, changes.Cut(diff.String()), missing
 
 	return nil
 }
@@ -141,25 +159,62 @@ func (x *exchange) keepPush() error {
 		return nil
 	}
 
+	if !x.kept.take(x.client.Account) {
+		return broker.RefusedError{Reason: "this account already has too many pushes waiting"}
+	}
+
+	kept, size, err := x.save()
+	if err != nil {
+		x.kept.free(x.client.Account)
+
+		return err
+	}
+
+	x.r.Body, x.r.ContentLength, x.r.TransferEncoding = kept, size, nil
+
+	return nil
+}
+
+func (x *exchange) save() (*keptPush, int64, error) {
 	f, err := os.CreateTemp(x.Temp, "push-")
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 
 	_ = os.Remove(f.Name())
 
-	n, err := io.Copy(f, http.MaxBytesReader(nil, x.r.Body, maxUpload))
-	if err != nil {
-		_ = f.Close()
+	// Reading fails if the client leaves, and writing if the disk is full.
+	upload := &readError{Reader: http.MaxBytesReader(nil, x.r.Body, maxUpload)}
 
-		return broker.RefusedError{Reason: "the push broke off, or is too large to wait for an approval"}
+	size, err := io.Copy(f, upload)
+	if err == nil {
+		kept := &keptPush{f}
+
+		return kept, size, kept.rewind()
 	}
 
-	kept := &keptPush{f}
-	x.r.Body, x.r.ContentLength = kept, n
-	x.r.TransferEncoding = nil
+	_ = f.Close()
 
-	return kept.rewind()
+	if upload.err != nil {
+		return nil, 0, broker.RefusedError{Reason: "the push broke off, or is too large to wait for an approval"}
+	}
+
+	return nil, 0, fmt.Errorf("keeping a push: %w", err)
+}
+
+// readError remembers that reading failed.
+type readError struct {
+	io.Reader
+	err error
+}
+
+func (r *readError) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		r.err = err
+	}
+
+	return n, err
 }
 
 func (k *keptPush) rewind() error {
@@ -214,8 +269,8 @@ func (x *exchange) reject(why string) {
 	}
 
 	// Git shows the reason only once its upload has been read.
-	if err := x.keepPush(); err != nil {
-		x.log.DebugContext(x.r.Context(), "refused push not read to the end", "error", err)
+	if _, kept := x.r.Body.(*keptPush); !kept {
+		_, _ = io.Copy(io.Discard, http.MaxBytesReader(nil, x.r.Body, maxUpload))
 	}
 
 	var report strings.Builder
@@ -241,11 +296,14 @@ func (x *exchange) reject(why string) {
 
 // deny logs a refusal that the policy did not make, and answers it.
 func (x *exchange) deny(needs []policy.Need, why string) {
+	x.note(needs, why)
+	x.reject(why)
+}
+
+func (x *exchange) note(needs []policy.Need, why string) {
 	if err := x.Broker.NoteRefusal(x.r.Context(), x.client, needs, why); err != nil {
 		x.log.ErrorContext(x.r.Context(), "could not log a refusal", "error", err)
 	}
-
-	x.reject(why)
 }
 
 // failHeld answers a request that did not get its approval.
@@ -325,9 +383,11 @@ func (x *exchange) answer(v any) {
 
 // decode reads a small JSON body. An empty one leaves into as it is.
 func (x *exchange) decode(into any) bool {
-	err := json.NewDecoder(http.MaxBytesReader(x.w, x.r.Body, 64<<10)).Decode(into)
-	if err != nil && !errors.Is(err, io.EOF) {
-		x.refuse(http.StatusBadRequest, "the request is not valid JSON")
+	dec := json.NewDecoder(http.MaxBytesReader(x.w, x.r.Body, 64<<10))
+	dec.DisallowUnknownFields() // a misspelt limit would be no limit
+
+	if err := dec.Decode(into); err != nil && !errors.Is(err, io.EOF) {
+		x.refuse(http.StatusBadRequest, "the request is not valid JSON, or has a field that is not known")
 
 		return false
 	}

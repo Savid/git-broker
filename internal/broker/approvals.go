@@ -149,10 +149,12 @@ func readApproval(ctx context.Context, q querier, id string) (Approval, error) {
 
 // liveApprovals returns what was approved for a session, in the form the
 // policy takes. used are single-use approvals to count although they are spent.
-func liveApprovals(ctx context.Context, q querier, session string, used []string) ([]policy.Approval, error) {
-	// An approval that ran out is left to the policy, which knows the time a
-	// running request was admitted at.
-	list, err := queryApprovals(ctx, q, "WHERE session = ? AND until > 0 AND status IN ('allowed', 'expired', 'used') ORDER BY id DESC LIMIT 200", session)
+//
+// They work only on the machine that asked. A session moves with its login, so
+// a copied login would otherwise take them along.
+func liveApprovals(ctx context.Context, q querier, c Client, now time.Time, used []string) ([]policy.Approval, error) {
+	list, err := queryApprovals(ctx, q, "WHERE session = ? AND machine = ? AND until > ? AND status IN ('allowed', 'expired', 'used') ORDER BY id DESC",
+		c.Session, c.Machine, now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +173,9 @@ func liveApprovals(ctx context.Context, q querier, session string, used []string
 // asked finds the same question from the same session: one that still waits,
 // or one that was refused a short while ago.
 func asked(ctx context.Context, q querier, c Client, needs []policy.Need, now time.Time) (waiting string, err error) {
-	list, err := queryApprovals(ctx, q, "WHERE session = ? AND requested_at > ? ORDER BY id DESC", c.Session, now.Add(-askLife-askAgain).UnixMilli())
+	// An account that was deleted and made again starts from nothing.
+	list, err := queryApprovals(ctx, q, `WHERE session = ? AND requested_at > ?
+		AND requested_at >= (SELECT created_at FROM accounts WHERE name = account) ORDER BY id DESC`, c.Session, now.Add(-askLife-askAgain).UnixMilli())
 	if err != nil {
 		return "", err
 	}
@@ -183,7 +187,7 @@ func asked(ctx context.Context, q querier, c Client, needs []policy.Need, now ti
 
 		switch {
 		case a.Status == Pending && now.Before(a.ExpiresAt):
-			if same {
+			if same && a.Machine == c.Machine {
 				return a.ID, nil
 			}
 
@@ -219,7 +223,7 @@ func (b *Broker) Raise(ctx context.Context, c Client, needs []policy.Need, detai
 		d.Changes = []changes.Change{}
 	}
 
-	err = b.write(ctx, func(t *tx) error {
+	err = b.write(ctx, func(ctx context.Context, t *tx) error {
 		// Another request may have asked while the details were read.
 		if id, err = asked(ctx, t, c, needs, t.now); id != "" || err != nil {
 			return err
@@ -287,7 +291,7 @@ func (b *Broker) AnswerApproval(ctx context.Context, by, id string, answer Answe
 
 	var a Approval
 
-	err := b.write(ctx, func(t *tx) error {
+	err := b.write(ctx, func(ctx context.Context, t *tx) error {
 		var err error
 		if a, err = readApproval(ctx, t, id); err != nil {
 			return err
@@ -299,7 +303,7 @@ func (b *Broker) AnswerApproval(ctx context.Context, by, id string, answer Answe
 
 		extend := a.Needs[0].Action == policy.Extend
 		if answer.Allow && !extend && answer.For == 0 && !a.Exact {
-			return fmt.Errorf("%w: this request was made ahead, so say how long to allow it for", ErrInvalid)
+			return fmt.Errorf("%w: this request cannot be allowed once, so say how long to allow it for", ErrInvalid)
 		}
 
 		a.Status, a.AnsweredAt, a.AnsweredBy = Refused, fromMillis(t.now.UnixMilli()), by
@@ -371,7 +375,7 @@ func (t *tx) extend(ctx context.Context, by string, a Approval) error {
 
 // RevokeApproval ends extra access, or takes a waiting question away.
 func (b *Broker) RevokeApproval(ctx context.Context, by, id string) error {
-	return b.write(ctx, func(t *tx) error {
+	return b.write(ctx, func(ctx context.Context, t *tx) error {
 		a, err := readApproval(ctx, t, id)
 		if err != nil {
 			return err

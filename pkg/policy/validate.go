@@ -69,8 +69,8 @@ func (g Grant) Validate() error {
 		return errors.New("a grant for anything but signing needs repos")
 	}
 
-	if push := slices.Contains(g.Can, Push); push != (len(g.Branches) > 0) {
-		return errors.New("branches go with push: a grant needs both or neither")
+	if slices.ContainsFunc(g.Can, Action.onBranch) != (len(g.Branches) > 0) {
+		return errors.New("push and merge need branches, and no other action takes them")
 	}
 
 	return nil

@@ -33,7 +33,8 @@ const (
 // Actions are the actions a grant or a limit may list.
 var Actions = []Action{Read, PR, Review, Push, Merge, CI, Release, Sign}
 
-// AnyBranch is the Ref of an API write that could change any branch.
+// AnyBranch is the Ref of an API write that could change any branch, or of
+// text that tells a bot to do something.
 const AnyBranch = "*"
 
 // Need is one thing a request would do, read from the request itself.
@@ -41,8 +42,8 @@ type Need struct {
 	Action Action `json:"action"`
 	// Repo starts with its server: github.com/savid/a. It is lower case.
 	Repo string `json:"repo,omitempty"`
-	// Ref is the branch a push changes, AnyBranch, or empty before git has
-	// said which branch it will push.
+	// Ref is the branch a push changes or a merge goes into. It is AnyBranch
+	// if that is not known, and empty before git has said which it will push.
 	Ref string `json:"ref,omitempty"`
 	// Detail tells a person what this is, such as a commit or a pull request.
 	Detail string `json:"detail,omitempty"`
@@ -137,11 +138,34 @@ func (g Grant) covers(n Need) bool {
 		return true
 	}
 
-	return g.repo(n.Repo) && (!g.PublicOnly || n.Public) &&
-		// Git asks for push access before it names the branch. The push itself
-		// is checked again, with the branch.
-		(n.Action != Push || n.Ref == "" || g.branch(n.Ref))
+	if !g.repo(n.Repo) || g.PublicOnly && !n.Public {
+		return false
+	}
+
+	// Git asks for push access before it names the branch. The push itself is
+	// checked again, with the branch.
+	return !n.Action.onBranch() || n.Action == Push && n.Ref == "" || g.branch(n.Ref)
 }
+
+// asksFor reports whether the account may ask for n. Telling a bot to do
+// something names no branch, so any grant to merge in the repo lets it ask.
+func (g Grant) asksFor(n Need) bool {
+	if n.Action == Merge && n.Ref == AnyBranch {
+		g.Branches = []string{"*"}
+	}
+
+	return g.covers(n)
+}
+
+// NeedsPublic reports whether g could cover n if its repo is public.
+func (g Grant) NeedsPublic(n Need) bool {
+	n.Public = true
+
+	return g.PublicOnly && n.Repo != "" && g.asksFor(n)
+}
+
+// onBranch reports whether an action is limited by branch.
+func (a Action) onBranch() bool { return a == Push || a == Merge }
 
 // TargetKind is what a limit applies to.
 type TargetKind string
@@ -183,7 +207,7 @@ func (l Limit) blocks(n Need) bool {
 	return l.Stop ||
 		len(l.Only.Repos) > 0 && n.Repo != "" && !l.Only.repo(n.Repo) ||
 		len(l.Only.Can) > 0 && !slices.Contains(l.Only.Can, n.Action) ||
-		len(l.Only.Branches) > 0 && n.Action == Push && n.Ref != "" && !l.Only.branch(n.Ref)
+		len(l.Only.Branches) > 0 && n.Action.onBranch() && n.Ref != "" && !l.Only.branch(n.Ref)
 }
 
 func (l Limit) reason() string {
@@ -257,6 +281,7 @@ type Decision struct {
 	Refused Need     // the need no grant covers, if that is why
 	Ask     []Need   // what a person has to approve
 	Used    []string // the single-use approvals an allowed request spends
+	Relied  []string // every approval an allowed request needed
 }
 
 // Decide checks a request against the limits, the grants and the approvals.
@@ -281,14 +306,12 @@ func Decide(r Request) Decision {
 		}
 
 		if a, ok := r.approved(n); ok {
-			if a.Once && !slices.Contains(d.Used, a.ID) {
-				d.Used = append(d.Used, a.ID)
-			}
+			d.relyOn(a)
 
 			continue
 		}
 
-		if !slices.ContainsFunc(r.Grants, func(g Grant) bool { return g.covers(n) }) {
+		if !slices.ContainsFunc(r.Grants, func(g Grant) bool { return g.asksFor(n) }) {
 			return r.refuse(n, d.Ask)
 		}
 
@@ -303,6 +326,18 @@ func Decide(r Request) Decision {
 	}
 
 	return d
+}
+
+func (d *Decision) relyOn(a Approval) {
+	if slices.Contains(d.Relied, a.ID) {
+		return
+	}
+
+	d.Relied = append(d.Relied, a.ID)
+
+	if a.Once {
+		d.Used = append(d.Used, a.ID)
+	}
 }
 
 func (r Request) approved(n Need) (Approval, bool) {
@@ -327,7 +362,21 @@ func (r Request) refuse(n Need, ask []Need) Decision {
 	}
 }
 
-// Stopped returns why a session cannot do anything at all, or "".
+// Standing says whether a session can do anything at all: a limit can have
+// stopped it, or it ran out and has to be extended.
+func Standing(r Request) Decision {
+	if reason := Stopped(r); reason != "" {
+		return Decision{Reason: reason}
+	}
+
+	if !r.Now.Before(r.SessionUntil) {
+		return Decision{Verdict: Ask, Ask: []Need{{Action: Extend}}}
+	}
+
+	return Decision{Verdict: Allow}
+}
+
+// Stopped returns why a limit stops a session altogether, or "".
 func Stopped(r Request) string {
 	for _, l := range r.Limits {
 		if l.Stop && l.applies(r) {
@@ -361,15 +410,15 @@ func (l Limit) applies(r Request) bool {
 }
 
 func hint(grants []Grant, n Need) string {
-	if n.Action != Push {
+	if !n.Action.onBranch() {
 		return ""
 	}
 
 	var out strings.Builder
 
 	for _, g := range grants {
-		if slices.Contains(g.Can, Push) && g.repo(n.Repo) {
-			out.WriteString(". It may push " + strings.Join(g.Branches, ", "))
+		if slices.Contains(g.Can, n.Action) && g.repo(n.Repo) {
+			out.WriteString(". It may " + string(n.Action) + " to " + strings.Join(g.Branches, ", "))
 
 			if g.Ask {
 				out.WriteString(" if it asks")

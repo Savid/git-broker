@@ -116,7 +116,7 @@ func Open(ctx context.Context, log *slog.Logger, path string, opt Options) (*Bro
 }
 
 func (b *Broker) migrate(ctx context.Context) error {
-	return b.write(ctx, func(t *tx) error {
+	return b.write(ctx, func(ctx context.Context, t *tx) error {
 		var version int
 		if err := t.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 			return err
@@ -152,8 +152,9 @@ type tx struct {
 }
 
 // write runs fn in a transaction and then wakes everyone who waits on a
-// change. It finishes even if the client hangs up.
-func (b *Broker) write(ctx context.Context, fn func(t *tx) error) error {
+// change. It finishes even if the client hangs up, so fn uses the context it
+// is given.
+func (b *Broker) write(ctx context.Context, fn func(ctx context.Context, t *tx) error) error {
 	ctx = context.WithoutCancel(ctx)
 
 	dbtx, err := b.db.BeginTx(ctx, nil)
@@ -161,7 +162,7 @@ func (b *Broker) write(ctx context.Context, fn func(t *tx) error) error {
 		return fmt.Errorf("database: %w", err)
 	}
 
-	if err = fn(&tx{Tx: dbtx, now: b.opt.Now()}); err != nil {
+	if err = fn(ctx, &tx{Tx: dbtx, now: b.opt.Now()}); err != nil {
 		_ = dbtx.Rollback()
 
 		return err
@@ -272,6 +273,15 @@ type Client struct {
 	Machine string
 }
 
+// strictJSON reads what this package stored. It fails on a field it does not
+// know: a newer version may have narrowed access with it.
+func strictJSON(text string, into any) error {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.DisallowUnknownFields()
+
+	return dec.Decode(into)
+}
+
 // load reads everything a decision about the client depends on. used are the
 // single-use approvals an admitted request has already spent.
 func load(ctx context.Context, q querier, c Client, now time.Time, used []string) (policy.Request, error) {
@@ -289,7 +299,7 @@ func load(ctx context.Context, q querier, c Client, now time.Time, used []string
 
 	err = q.QueryRowContext(ctx, `SELECT s.until, a.grants FROM tokens t
 		JOIN sessions s ON s.id = t.session JOIN accounts a ON a.name = s.account
-		WHERE t.id = ? AND t.revoked = 0 AND s.state != 'revoked'`, id).Scan(&until, &grants)
+		WHERE t.id = ? AND t.revoked = 0 AND t.until > ? AND s.state != 'revoked'`, id, now.UnixMilli()).Scan(&until, &grants)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrUnauthenticated
 	}
@@ -300,11 +310,11 @@ func load(ctx context.Context, q querier, c Client, now time.Time, used []string
 
 	r.SessionUntil = fromMillis(until)
 
-	if err = json.Unmarshal([]byte(grants), &r.Grants); err != nil {
+	if err = strictJSON(grants, &r.Grants); err != nil {
 		return r, err
 	}
 
-	limits, err := readLimits(ctx, q)
+	limits, err := limitsOn(ctx, q, c)
 	if err != nil {
 		return r, err
 	}
@@ -313,7 +323,7 @@ func load(ctx context.Context, q querier, c Client, now time.Time, used []string
 		r.Limits = append(r.Limits, l.policy())
 	}
 
-	r.Approvals, err = liveApprovals(ctx, q, c.Session, used)
+	r.Approvals, err = liveApprovals(ctx, q, c, now, used)
 
 	return r, err
 }

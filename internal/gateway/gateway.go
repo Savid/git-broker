@@ -7,13 +7,16 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -34,8 +37,13 @@ import (
 const (
 	// maxUpload is the largest push that is kept while it waits.
 	maxUpload = 200 << 20
-	// readDetails bounds working out what a request changes.
-	readDetails = time.Minute
+	// readDetails bounds working out what a request changes. With the usual
+	// Hold it stays under two minutes, when Claude Code gives up on a command.
+	readDetails = 25 * time.Second
+	// maxRequests is how many requests one account can have running, and
+	// maxKept how many of its pushes can wait, each in a file.
+	maxRequests = 32
+	maxKept     = 3
 )
 
 // Config is what the gateway needs.
@@ -57,18 +65,24 @@ type Config struct {
 // Gateway is the handler for service accounts.
 type Gateway struct {
 	Config
-	log    *slog.Logger
-	public publicRepos
+	log     *slog.Logger
+	public  publicRepos
+	running slots
+	kept    slots
 }
 
 // New returns the gateway's handler.
 func New(log *slog.Logger, cfg Config) *Gateway {
-	return &Gateway{Config: cfg, log: log, public: publicRepos{seen: map[string]visibility{}}}
+	return &Gateway{
+		Config: cfg, log: log, public: publicRepos{seen: map[string]visibility{}},
+		running: slots{max: maxRequests, taken: map[string]int{}}, kept: slots{max: maxKept, taken: map[string]int{}},
+	}
 }
 
 // ServeHTTP answers one request.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	x := &exchange{Gateway: g, w: w, r: r, git: r.URL.Host != ""}
+	x := &exchange{Gateway: g, w: w, r: r, git: r.URL.Host != "", call: &github.Call{}}
+	x.limitBody()
 
 	// Git reaches GitHub through this as an HTTP proxy. No other host is
 	// served, and neither are tunnels.
@@ -111,6 +125,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+
+	if !g.running.take(x.client.Account) {
+		x.refuse(http.StatusTooManyRequests, "this account has too many requests running")
+
+		return
+	}
+	defer g.running.free(x.client.Account)
 
 	switch {
 	case x.git || !strings.HasPrefix(r.URL.Path, "/broker/"):
@@ -170,9 +191,7 @@ type tokenReply struct {
 func (x *exchange) describe(until time.Time) {
 	key, err := x.Signer.Public(x.client.Account)
 	if err != nil {
-		x.fail(err)
-
-		return
+		x.log.ErrorContext(x.r.Context(), "account has no signing key", "account", x.client.Account, "error", err)
 	}
 
 	x.answer(map[string]any{
@@ -224,9 +243,11 @@ func (x *exchange) askAhead() {
 
 	for i, n := range in.Needs {
 		n = policy.Need{Action: n.Action, Repo: strings.ToLower(n.Repo), Ref: n.Ref}
-		if !slices.Contains(policy.Actions, n.Action) || n.Action != policy.Sign && !policy.ValidRepo(n.Repo) ||
-			(n.Action == policy.Push) != (n.Ref == policy.AnyBranch || policy.ValidBranch(n.Ref)) {
-			x.refuse(http.StatusBadRequest, "ask for an action on a repo, with a branch for push, such as push:main")
+		onBranch := n.Action == policy.Push || n.Action == policy.Merge
+
+		if !slices.Contains(policy.Actions, n.Action) || n.Action != policy.Sign && x.GitHub.CheckRepo(n.Repo) != nil ||
+			onBranch != (n.Ref == policy.AnyBranch || policy.ValidBranch(n.Ref)) {
+			x.refuse(http.StatusBadRequest, "ask for an action on a repo, with a branch for push and merge, such as merge:main")
 
 			return
 		}
@@ -234,16 +255,16 @@ func (x *exchange) askAhead() {
 		in.Needs[i] = n
 	}
 
-	if err := x.markPublic(in.Needs); err != nil {
+	if err := x.markPublic(x.r.Context(), in.Needs); err != nil {
 		x.fail(err)
 
 		return
 	}
 
-	x.call = &github.Call{Needs: in.Needs}
+	x.call.Needs = in.Needs
 
 	for waited := false; ; {
-		d, err := x.Broker.AskAhead(x.r.Context(), x.client, in.Needs)
+		d, err := x.Broker.Preview(x.r.Context(), x.client, in.Needs)
 
 		switch {
 		case err != nil:
@@ -274,6 +295,9 @@ func (x *exchange) askAhead() {
 	}
 }
 
+// signedObject is how a commit or a tag starts.
+var signedObject = regexp.MustCompile(`^(tree|object) [0-9a-f]{40,64}`)
+
 func (x *exchange) sign() {
 	payload, err := io.ReadAll(http.MaxBytesReader(x.w, x.r.Body, 1<<20))
 	if err != nil {
@@ -282,7 +306,12 @@ func (x *exchange) sign() {
 		return
 	}
 
-	x.call = &github.Call{Needs: []policy.Need{{Action: policy.Sign}}}
+	n := policy.Need{Action: policy.Sign, Digest: fmt.Sprintf("%x", sha256.Sum256(payload))}
+	if m := signedObject.FindSubmatch(payload); m != nil {
+		n.Detail = string(m[0]) // the log says which commit
+	}
+
+	x.call.Needs = []policy.Need{n}
 
 	ticket, ok := x.admit(nil)
 	if !ok {
@@ -311,32 +340,42 @@ func (x *exchange) sign() {
 
 // github reads, decides and passes on a request for GitHub.
 func (x *exchange) github() {
-	var again func() (*github.Call, error)
+	// First, so that a client that is stopped costs no calls to GitHub, and
+	// so that asking to extend a session says nothing about the request.
+	if !x.standing() {
+		return
+	}
 
-	read := func() (*github.Call, error) { return x.GitHub.ReadREST(x.r) }
+	// While it waits, a pull request or a branch can move, so an API call is
+	// read again. A push names its commits itself, and cannot be read twice.
+	read := func() (*github.Call, error) { return x.GitHub.ReadREST(x.r, x.mayRead) }
+	again := read
 
 	switch {
 	case x.git:
-		read = func() (*github.Call, error) { return x.GitHub.ReadGit(x.r) }
+		read, again = func() (*github.Call, error) { return x.GitHub.ReadGit(x.r) }, nil
+	case strings.HasPrefix(x.r.URL.Path, github.UploadsPrefix+"/"):
+		again = nil
 	case x.r.URL.Path == "/graphql" && x.r.Method == http.MethodPost:
 		body, err := io.ReadAll(http.MaxBytesReader(x.w, x.r.Body, 1<<20))
 		if err != nil {
-			x.refuse(http.StatusRequestEntityTooLarge, "the request is too large")
+			x.refuse(http.StatusRequestEntityTooLarge, "the request broke off, or is too large")
 
 			return
 		}
 
 		x.r.URL.RawQuery = ""
-		read = func() (*github.Call, error) { return x.GitHub.ReadGraphQL(x.r.Context(), body) }
-		// While it waits, a pull request can move. A push and a REST merge
-		// name their commits themselves.
+		read = func() (*github.Call, error) { return x.GitHub.ReadGraphQL(x.r.Context(), body, x.mayRead) }
 		again = read
 	}
 
-	var err error
-	if x.call, err = read(); err != nil {
-		x.log.DebugContext(x.r.Context(), "refused", "error", err)
-		x.deny(nil, reason(err))
+	call, err := read()
+	if call != nil {
+		x.call = call // a refused push is answered for each of its branches
+	}
+
+	if err != nil {
+		x.denyRead(err)
 
 		return
 	}
@@ -344,7 +383,11 @@ func (x *exchange) github() {
 	ticket, ok := x.admit(again)
 
 	if kept, isKept := x.r.Body.(*keptPush); isKept {
-		defer func() { _ = kept.Close() }()
+		defer func() {
+			_ = kept.Close()
+
+			x.kept.free(x.client.Account)
+		}()
 	}
 
 	if !ok {
@@ -354,23 +397,71 @@ func (x *exchange) github() {
 	x.forward(ticket)
 }
 
-// reason is the text of a refusal, or a plain one for a failure, whose own
-// text goes to the daemon's log.
-func reason(err error) string {
-	if refused, ok := errors.AsType[github.RefusedError](err); ok {
-		return refused.Reason
+// standing waits until the session can do anything at all. It has answered the
+// client when it returns false.
+func (x *exchange) standing() bool {
+	for {
+		d, err := x.Broker.Standing(x.r.Context(), x.client)
+
+		switch {
+		case err != nil:
+			x.fail(err)
+
+			return false
+		case d.Verdict == policy.Allow:
+			return true
+		case d.Verdict == policy.Refuse:
+			x.deny(nil, d.Reason)
+
+			return false
+		}
+
+		if err = x.hold(d.Ask, func() broker.Details { return broker.Details{} }); err != nil {
+			x.failHeld(err)
+
+			return false
+		}
+	}
+}
+
+// mayRead reports whether the client can read a repo now, without asking.
+func (x *exchange) mayRead(ctx context.Context, repo string) (bool, error) {
+	needs := []policy.Need{{Action: policy.Read, Repo: repo}}
+	if err := x.markPublic(ctx, needs); err != nil {
+		return false, err
 	}
 
-	return "git-broker could not check this with GitHub, so it was not passed on"
+	d, err := x.Broker.Preview(ctx, x.client, needs)
+
+	return d.Verdict == policy.Allow, err
+}
+
+// denyRead answers a request that could not be read. The log can hold more
+// than the client is told. The text of a failure goes to the daemon's log.
+func (x *exchange) denyRead(err error) {
+	if errors.Is(err, broker.ErrUnauthenticated) { // its token has just ended
+		x.fail(err)
+
+		return
+	}
+
+	refused, ok := errors.AsType[github.RefusedError](err)
+	if !ok {
+		x.log.WarnContext(x.r.Context(), "could not check a request with GitHub", "error", err)
+
+		refused.Reason = "git-broker could not check this with GitHub, so it was not passed on"
+	}
+
+	x.note(nil, cmp.Or(refused.Log, refused.Reason))
+	x.reject(refused.Reason)
 }
 
 // admit decides on x.call, waiting for an approval if it needs one. It has
 // answered the client when it returns false.
 func (x *exchange) admit(again func() (*github.Call, error)) (broker.Ticket, bool) {
 	for waited := false; ; {
-		if err := x.markPublic(x.call.Needs); err != nil {
-			x.log.WarnContext(x.r.Context(), "could not check a repo's visibility", "error", err)
-			x.deny(x.call.Needs, reason(err))
+		if err := x.markPublic(x.r.Context(), x.call.Needs); err != nil {
+			x.fail(err)
 
 			return broker.Ticket{}, false
 		}
@@ -385,7 +476,7 @@ func (x *exchange) admit(again func() (*github.Call, error)) (broker.Ticket, boo
 		case d.Verdict == policy.Allow:
 			return ticket, true
 		case d.Verdict == policy.Refuse:
-			x.reject(x.shown(d))
+			x.reject(d.Reason)
 
 			return ticket, false
 		case waited:
@@ -409,11 +500,14 @@ func (x *exchange) admit(again func() (*github.Call, error)) (broker.Ticket, boo
 		}
 
 		if again != nil {
-			if x.call, err = again(); err != nil {
-				x.deny(nil, reason(err))
+			call, readErr := again()
+			if readErr != nil {
+				x.denyRead(readErr)
 
 				return ticket, false
 			}
+
+			x.call = call
 		}
 
 		// Extending a session can lead to a second question, for the request.
@@ -421,35 +515,21 @@ func (x *exchange) admit(again func() (*github.Call, error)) (broker.Ticket, boo
 	}
 }
 
-// shown is a refusal in words for the client. The log has the full one: a
-// client that sent an ID does not learn which repo it belongs to.
-func (x *exchange) shown(d policy.Decision) string {
-	if d.Refused.Action == policy.Read && slices.Contains(x.call.Found, d.Refused.Repo) {
-		return "blocked by account " + x.client.Account + ": an ID belongs to a repo it may not read, and may not ask to"
-	}
-
-	return d.Reason
-}
-
-// markPublic notes which repos anyone can read, if the account has a grant
-// that depends on it.
-func (x *exchange) markPublic(needs []policy.Need) error {
-	account, err := x.Broker.Account(x.r.Context(), x.client.Account)
+// markPublic notes which repos anyone can read, where a grant depends on it. A
+// repo that GitHub cannot be asked about counts as private.
+func (x *exchange) markPublic(ctx context.Context, needs []policy.Need) error {
+	account, err := x.Broker.Account(ctx, x.client.Account)
 	if err != nil {
 		return err
 	}
 
-	if !slices.ContainsFunc(account.Grants, func(g policy.Grant) bool { return g.PublicOnly }) {
-		return nil
-	}
-
 	for i, n := range needs {
-		if n.Repo == "" {
+		if !slices.ContainsFunc(account.Grants, func(g policy.Grant) bool { return g.NeedsPublic(n) }) {
 			continue
 		}
 
-		if needs[i].Public, err = x.public.check(x.r.Context(), x.GitHub, n); err != nil {
-			return err
+		if needs[i].Public, err = x.public.check(ctx, x.GitHub, n); err != nil {
+			x.log.WarnContext(ctx, "could not check a repo's visibility", "repo", n.Repo, "error", err)
 		}
 	}
 
@@ -498,12 +578,18 @@ func (p *publicRepos) check(ctx context.Context, gh *github.Client, n policy.Nee
 // the client's own credentials and anything that changes the method.
 var passed = []string{
 	"Accept", "Content-Encoding", "Content-Type", "Git-Protocol", "Graphql-Features", "If-Modified-Since",
-	"If-None-Match", "Range", "User-Agent", "X-Github-Api-Version",
+	"If-None-Match", "User-Agent", "X-Github-Api-Version",
 }
 
 // forward passes an admitted request on, and cuts it off if its access ends
 // for any reason but time.
 func (x *exchange) forward(ticket broker.Ticket) {
+	if !ticket.Admitted() {
+		x.fail(errors.New("a request was about to be passed on without a decision"))
+
+		return
+	}
+
 	token, err := x.GitHub.Token(x.call.Needs)
 	if err != nil {
 		x.finish(ticket, http.StatusBadGateway, "no token for this repo")
@@ -526,7 +612,7 @@ func (x *exchange) forward(ticket broker.Ticket) {
 		}
 	}()
 
-	sw := &statusWriter{ResponseWriter: x.w, telling: x.telling}
+	sw := &statusWriter{ResponseWriter: x.w, telling: x.telling, push: x.call.Push != nil}
 	problem := ""
 
 	proxy := &httputil.ReverseProxy{
@@ -538,8 +624,11 @@ func (x *exchange) forward(ticket broker.Ticket) {
 		},
 		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, proxyErr error) {
 			problem = "GitHub could not be reached"
-			if errors.Is(proxyErr, errBadToken) {
-				problem = errBadToken.Error()
+
+			for _, known := range []error{errBadToken, errMoved} {
+				if errors.Is(proxyErr, known) {
+					problem = known.Error()
+				}
 			}
 
 			x.log.WarnContext(ctx, "forwarding failed", "error", proxyErr)
@@ -558,6 +647,8 @@ func (x *exchange) forward(ticket broker.Ticket) {
 				problem = "cut off: " + why
 			} else if broken != nil {
 				problem = "the connection broke off"
+			} else if sw.refused {
+				problem = "GitHub refused the push"
 			}
 
 			x.finish(ticket, sw.status, problem)
@@ -613,7 +704,10 @@ func (x *exchange) rewrite(p *httputil.ProxyRequest, token string) {
 	}
 }
 
-var errBadToken = errors.New("GitHub did not accept git-broker's own token")
+var (
+	errBadToken = errors.New("GitHub did not accept git-broker's own token")
+	errMoved    = errors.New("GitHub says that this has moved to another repo or name. Use the new name, which has to be granted too")
+)
 
 func (x *exchange) returned(res *http.Response) error {
 	// Passed on, this would make git throw its own login away.
@@ -627,14 +721,23 @@ func (x *exchange) returned(res *http.Response) error {
 
 	res.Header.Del("Set-Cookie")
 
-	for _, name := range []string{"Link", "Location"} {
-		if v := res.Header.Get(name); v != "" {
-			repo := strings.TrimPrefix(x.call.Needs[0].Repo, x.GitHub.Server)
-			res.Header.Set(name, byNumber.ReplaceAllString(x.pointBack(v), "/repos"+repo+"$1"))
+	if to := res.Header.Get("Location"); to != "" {
+		// A renamed or transferred repo, or a transferred issue: the grants
+		// are for the old name.
+		if x.git || byNumber.MatchString(to) {
+			return errMoved
 		}
+
+		res.Header.Set("Location", x.pointBack(to))
 	}
 
-	if x.git || x.r.URL.Path == "/graphql" || !strings.HasPrefix(res.Header.Get("Content-Type"), "application/json") {
+	if v := res.Header.Get("Link"); v != "" {
+		repo := strings.TrimPrefix(x.call.Needs[0].Repo, x.GitHub.Server)
+		res.Header.Set("Link", byNumber.ReplaceAllString(x.pointBack(v), "/repos"+repo+"$1"))
+	}
+
+	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if x.git || x.r.URL.Path == "/graphql" || !strings.HasSuffix(kind, "json") {
 		return nil
 	}
 
@@ -685,6 +788,8 @@ func (x *exchange) cleanJSON(raw []byte) ([]byte, error) {
 
 			for key, e := range t {
 				if s, ok := e.(string); ok && strings.HasSuffix(key, "url") {
+					// The address of a private file carries a token for it.
+					s, _, _ = strings.Cut(s, "?token=")
 					t[key] = x.pointBack(s)
 				} else {
 					walk(e)
@@ -722,6 +827,9 @@ type statusWriter struct {
 	http.ResponseWriter
 	telling bool
 	status  int
+	// refused is set when GitHub's answer to a push refuses a branch. Its
+	// status is 200 all the same.
+	push, refused bool
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -738,6 +846,8 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
+
+	w.refused = w.refused || w.push && bytes.Contains(b, []byte("ng refs/"))
 
 	return w.ResponseWriter.Write(b)
 }

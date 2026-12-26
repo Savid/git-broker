@@ -23,7 +23,7 @@ func TestGH(t *testing.T) {
 		"gh pr create --title t --body b --head agent/one",
 		"gh pr list",
 		"gh pr view 1",
-		"gh pr view 1 --json title,files,commits,statusCheckRollup,reviews,headRefOid,closingIssuesReferences,mergeable",
+		"gh pr view 1 --json title,files,commits,statusCheckRollup,reviews,headRefOid,mergeable",
 		"gh pr diff 1",
 		"gh pr edit 1 --title new",
 		"gh pr comment 1 --body hello",
@@ -191,7 +191,7 @@ func TestRawRequests(t *testing.T) {
 		`mutation($i:MergePullRequestInput!){mergePullRequest(input:$i){clientMutationId}}`,
 	} {
 		_, out := do("POST", "/graphql", token, nil, `{"query":"`+strings.ReplaceAll(query, `"`, `\"`)+`","variables":{"i":{"pullRequestId":"PR_savid/b_1"}}}`)
-		if !strings.Contains(out, "an ID belongs to a repo it may not read") || strings.Contains(out, "savid/b") || strings.Contains(out, "SECRETTITLE") {
+		if !strings.Contains(out, "an ID in the request does not belong to a repo this account may read") || strings.Contains(out, "savid/b") || strings.Contains(out, "SECRETTITLE") {
 			t.Errorf("%s = %s", query, out)
 		}
 	}

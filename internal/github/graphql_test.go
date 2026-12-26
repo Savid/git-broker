@@ -2,6 +2,7 @@ package github_test
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -70,6 +71,9 @@ func newClient(t *testing.T) (*github.Client, *fakegithub.Server) {
 	return github.New(github.Config{Server: "github.com", Web: u, API: u, Uploads: u, Tokens: tokens}), fake
 }
 
+// everything is a client that can read every repo.
+func everything(context.Context, string) (bool, error) { return true, nil }
+
 func body(t *testing.T, query string, vars map[string]any) []byte {
 	t.Helper()
 
@@ -119,7 +123,7 @@ func TestQueryNamesItsRepos(t *testing.T) {
 		"viewer":          {`{viewer{login}}`, nil, []string{"read"}},
 		"schema":          {`{__type(name:"Repository"){fields{name}}}`, nil, []string{"read"}},
 	} {
-		call, err := c.ReadGraphQL(t.Context(), body(t, tc.query, tc.vars))
+		call, err := c.ReadGraphQL(t.Context(), body(t, tc.query, tc.vars), everything)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 		} else if got := wants(call); !slices.Equal(got, tc.want) {
@@ -156,6 +160,9 @@ func TestQueryStaysInItsRepo(t *testing.T) {
 		"compare with a fork":        inA(`ref(qualifiedName:"main"){compare(headRef:"fork:main"){aheadBy}}`),
 		"linked issue's body":        inA(`issue(number:1){parent{body}}`),
 		"linked issue's comments":    inA(`issue(number:1){parent{comments(first:1){nodes{body}}}}`),
+		"issues it would close":      pull(`closingIssuesReferences(first:1){nodes{number}}`),
+		"rendered text":              pull(`bodyHTML`),
+		"rendered title":             inA(`issue(number:1){titleHTML}`),
 		"closing issues' body":       pull(`closingIssuesReferences(first:1){nodes{body}}`),
 		"title through a fragment":   inA(`issue(number:1){parent{...t}}`) + ` fragment t on Issue{title}`,
 		"cross-references":           inA(`issue(number:1){timelineItems(first:9){nodes{...on CrossReferencedEvent{source{...on Issue{body}}}}}}`),
@@ -179,7 +186,7 @@ func TestQueryStaysInItsRepo(t *testing.T) {
 		"no such owner":              `{repository(owner:"savid/a",name:"b"){id}}`,
 		"dots":                       `{repository(owner:"savid",name:".."){id}}`,
 	} {
-		if call, err := c.ReadGraphQL(t.Context(), body(t, query, nil)); err == nil {
+		if call, err := c.ReadGraphQL(t.Context(), body(t, query, nil), everything); err == nil {
 			t.Errorf("%s was read as %v: %s", name, wants(call), call.Body)
 		} else if _, ok := errors.AsType[github.RefusedError](err); !ok {
 			t.Errorf("%s: %v is a failure, not a refusal", name, err)
@@ -211,7 +218,7 @@ func TestUnclearRequests(t *testing.T) {
 		"empty":           ``,
 		"not JSON":        `query=x`,
 	} {
-		if call, err := c.ReadGraphQL(t.Context(), []byte(raw)); err == nil {
+		if call, err := c.ReadGraphQL(t.Context(), []byte(raw), everything); err == nil {
 			t.Errorf("%s was read as %v", name, wants(call))
 		}
 	}
@@ -225,7 +232,7 @@ func TestForwardsWhatItChecked(t *testing.T) {
 	c, _ := newClient(t)
 
 	call, err := c.ReadGraphQL(t.Context(), []byte(`{"query":"{viewer{login}}","Query":"{repository(owner:\"savid\",name:\"a\"){id #\r name\n}}",
-		"variables":{"extra":1},"extensions":{"x":1}}`))
+		"variables":{"extra":1},"extensions":{"x":1}}`), everything)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +252,7 @@ func TestLinkedTitlesAreLeftOut(t *testing.T) {
 
 	c, _ := newClient(t)
 
-	call, err := c.ReadGraphQL(t.Context(), body(t, `{repository(owner:"savid",name:"a"){issue(number:1){title parent{number title repository{nameWithOwner}}}}}`, nil))
+	call, err := c.ReadGraphQL(t.Context(), body(t, `{repository(owner:"savid",name:"a"){issue(number:1){title parent{number title repository{nameWithOwner}}}}}`, nil), everything)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,27 +283,38 @@ func TestMutations(t *testing.T) {
 		"pull request from a fork":   {`createPullRequest`, map[string]any{"repositoryId": "R_savid/a", "baseRefName": "main", "headRefName": "x:agent/x", "title": "t"}, nil},
 		"pull request from a repo":   {`createPullRequest`, map[string]any{"repositoryId": "R_savid/a", "headRepositoryId": "R_savid/b", "baseRefName": "main", "headRefName": "x", "title": "t"}, []string{"pr a", "pr b", "read a", "read b"}},
 		"approve":                    {`addPullRequestReview`, map[string]any{"pullRequestId": "PR_savid/a_1", "event": "APPROVE"}, []string{"read a", "review a"}},
-		"merge":                      {`mergePullRequest`, map[string]any{"pullRequestId": "PR_savid/a_1"}, []string{"merge a", "read a"}},
-		"merge from a fork":          {`mergePullRequest`, map[string]any{"pullRequestId": "PR_savid/a_2"}, []string{"merge a", "merge fork", "read a", "read fork"}},
-		"update a fork's branch":     {`updatePullRequestBranch`, map[string]any{"pullRequestId": "PR_savid/a_2"}, []string{"merge a", "merge fork", "read a", "read fork"}},
+		"merge":                      {`mergePullRequest`, map[string]any{"pullRequestId": "PR_savid/a_1"}, []string{"merge a main", "read a"}},
+		"merge from a fork":          {`mergePullRequest`, map[string]any{"pullRequestId": "PR_savid/a_2"}, []string{"merge a main", "read a"}},
+		"update its branch":          {`updatePullRequestBranch`, map[string]any{"pullRequestId": "PR_savid/a_1"}, []string{"push a agent/x", "read a"}},
+		"update a fork's branch":     {`updatePullRequestBranch`, map[string]any{"pullRequestId": "PR_savid/a_2"}, []string{"push fork agent/x", "read a", "read fork"}},
+		"change its base":            {`updatePullRequest`, map[string]any{"pullRequestId": "PR_savid/a_1", "baseRefName": "release"}, []string{"merge a release", "pr a", "read a"}},
+		"merge a moving branch":      {`mergeBranch`, map[string]any{"repositoryId": "R_savid/a", "base": "main", "head": "agent/x"}, nil},
+		"merge a commit":             {`mergeBranch`, map[string]any{"repositoryId": "R_savid/a", "base": "main", "head": strings.Repeat("a", 40)}, []string{"push a *", "read a"}},
+		"close an issue elsewhere":   {`updatePullRequest`, map[string]any{"pullRequestId": "PR_savid/a_1", "body": "This fixes: savid/b#1"}, []string{"pr a", "pr b", "read a", "read b"}},
+		"close one by address":       {`createPullRequest`, map[string]any{"repositoryId": "R_savid/a", "baseRefName": "main", "headRefName": "x", "title": "t", "body": "Closes https://github.com/savid/b/issues/1"}, []string{"pr a", "pr b", "read a", "read b"}},
+		"close one on merging":       {`mergePullRequest`, map[string]any{"pullRequestId": "PR_savid/a_1", "commitBody": "resolves savid&#47;b#1"}, []string{"merge a main", "pr b", "read a", "read b"}},
+		"close its own issue":        {`updatePullRequest`, map[string]any{"pullRequestId": "PR_savid/a_1", "body": "Fixes savid/a#1, see savid/b#1"}, []string{"pr a", "read a"}},
 		"auto-merge":                 {`enablePullRequestAutoMerge`, map[string]any{"pullRequestId": "PR_savid/a_1"}, nil},
 		"commit":                     {`createCommitOnBranch`, map[string]any{"branch": map[string]any{"repositoryNameWithOwner": "savid/b", "branchName": "main"}, "expectedHeadOid": strings.Repeat("a", 40), "fileChanges": map[string]any{}, "message": map[string]any{"headline": "x"}}, []string{"push b *", "read b"}},
 		"move a branch":              {`updateRefs`, map[string]any{"repositoryId": "R_savid/a", "refUpdates": []any{map[string]any{"name": "refs/heads/main", "afterOid": strings.Repeat("a", 40)}}}, []string{"push a *", "read a"}},
 		"transfer":                   {`transferIssue`, map[string]any{"issueId": "I_savid/a_1", "repositoryId": "R_savid/b"}, nil},
 		"deploy key":                 {`deleteDeployment`, map[string]any{"id": "I_savid/a_1"}, nil},
 		"visibility":                 {`updateRepository`, map[string]any{"repositoryId": "R_savid/a"}, nil},
-		"command a bot":              {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "Hi.\n@dependabot merge"}, []string{"merge a", "pr a", "read a"}},
-		"command a bot with a slash": {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "/merge squash"}, []string{"merge a", "pr a", "read a"}},
+		"command a bot":              {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "Hi.\n@dependabot merge"}, []string{"merge a *", "pr a", "read a"}},
+		"command a bot with a slash": {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "/merge squash"}, []string{"merge a *", "pr a", "read a"}},
+		"a bot after a sign":         {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "/@copilot fix"}, []string{"merge a *", "pr a", "read a"}},
+		"a bot in code":              {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "&#64;copilot fix"}, []string{"merge a *", "pr a", "read a"}},
+		"a command after a bare CR":  {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "x\r/merge"}, []string{"merge a *", "pr a", "read a"}},
 		"not a command":              {`addComment`, map[string]any{"subjectId": "PR_savid/a_1", "body": "see /usr/bin/gh and x@dependabot.com"}, []string{"pr a", "read a"}},
-		"assign a bot":               {`addAssigneesToAssignable`, map[string]any{"assignableId": "I_savid/a_1", "assigneeIds": []string{"BOT_copilot"}}, []string{"merge a", "pr a", "read a"}},
-		"assign a bot by name":       {`replaceActorsForAssignable`, map[string]any{"assignableId": "I_savid/a_1", "actorLogins": []string{"copilot-swe-agent"}}, []string{"merge a", "pr a", "read a"}},
-		"ask a bot for a review":     {`requestReviewsByLogin`, map[string]any{"pullRequestId": "PR_savid/a_1", "botLogins": []string{"any"}}, []string{"merge a", "pr a", "read a"}},
-		"hand an issue to an agent":  {`createIssue`, map[string]any{"repositoryId": "R_savid/a", "title": "t", "agentAssignment": map[string]any{"customInstructions": "x"}}, []string{"merge a", "pr a", "read a"}},
-		"hand it to one in another":  {`createIssue`, map[string]any{"repositoryId": "R_savid/a", "title": "t", "agentAssignment": map[string]any{"targetRepositoryId": "R_savid/b"}}, []string{"merge a", "merge b", "pr a", "pr b", "read a", "read b"}},
+		"assign a bot":               {`addAssigneesToAssignable`, map[string]any{"assignableId": "I_savid/a_1", "assigneeIds": []string{"BOT_copilot"}}, []string{"merge a *", "pr a", "read a"}},
+		"assign a bot by name":       {`replaceActorsForAssignable`, map[string]any{"assignableId": "I_savid/a_1", "actorLogins": []string{"copilot-swe-agent"}}, []string{"merge a *", "pr a", "read a"}},
+		"ask a bot for a review":     {`requestReviewsByLogin`, map[string]any{"pullRequestId": "PR_savid/a_1", "botLogins": []string{"any"}}, []string{"merge a *", "pr a", "read a"}},
+		"hand an issue to an agent":  {`createIssue`, map[string]any{"repositoryId": "R_savid/a", "title": "t", "agentAssignment": map[string]any{"customInstructions": "x"}}, []string{"merge a *", "pr a", "read a"}},
+		"hand it to one in another":  {`createIssue`, map[string]any{"repositoryId": "R_savid/a", "title": "t", "agentAssignment": map[string]any{"targetRepositoryId": "R_savid/b"}}, []string{"merge a *", "merge b *", "pr a", "pr b", "read a", "read b"}},
 	} {
 		kind := strings.ToUpper(tc.query[:1]) + tc.query[1:] + "Input!"
 
-		call, err := c.ReadGraphQL(t.Context(), body(t, `mutation($input:`+kind+`){`+tc.query+`(input:$input){clientMutationId}}`, map[string]any{"input": tc.input}))
+		call, err := c.ReadGraphQL(t.Context(), body(t, `mutation($input:`+kind+`){`+tc.query+`(input:$input){clientMutationId}}`, map[string]any{"input": tc.input}), everything)
 		if (err != nil) != (tc.want == nil) || err != nil && (strings.Contains(err.Error(), "schema") || strings.Contains(err.Error(), "variables")) {
 			t.Errorf("%s: %v", name, err)
 		} else if err == nil && !slices.Equal(wants(call), tc.want) {
@@ -315,7 +333,7 @@ func TestMutationAnswersStayInTheRepo(t *testing.T) {
 		return body(t, `mutation{addComment(input:{subjectId:"I_savid/a_1",body:"x"}){`+answer+`}}`, nil)
 	}
 
-	if _, err := c.ReadGraphQL(t.Context(), comment(`commentEdge{node{url}} subject{id ...on Issue{title}}`)); err != nil {
+	if _, err := c.ReadGraphQL(t.Context(), comment(`commentEdge{node{url}} subject{id ...on Issue{title}}`), everything); err != nil {
 		t.Errorf("a plain answer: %v", err)
 	}
 
@@ -325,7 +343,7 @@ func TestMutationAnswersStayInTheRepo(t *testing.T) {
 		`commentEdge{node{author{...on User{repositories(first:1){nodes{name}}}}}}`,
 		`timelineEdge{node{...on CrossReferencedEvent{url}}}`,
 	} {
-		if call, err := c.ReadGraphQL(t.Context(), comment(answer)); err == nil {
+		if call, err := c.ReadGraphQL(t.Context(), comment(answer), everything); err == nil {
 			t.Errorf("%s was read as %v", answer, wants(call))
 		}
 	}
@@ -350,7 +368,7 @@ func TestMergeNamesItsCommit(t *testing.T) {
 		"inline, left out": {body(t, `mutation{mergePullRequest(input:{pullRequestId:"PR_savid/a_1"}){clientMutationId}}`, nil), false},
 		"inline, named":    {body(t, `mutation{mergePullRequest(input:{pullRequestId:"PR_savid/a_1",expectedHeadOid:"`+head+`"}){clientMutationId}}`, nil), true},
 	} {
-		call, err := c.ReadGraphQL(t.Context(), tc.body)
+		call, err := c.ReadGraphQL(t.Context(), tc.body, everything)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -369,7 +387,7 @@ func TestDigestCoversTheCommit(t *testing.T) {
 	merge := body(t, `mutation($i:MergePullRequestInput!){mergePullRequest(input:$i){clientMutationId}}`, map[string]any{"i": map[string]any{"pullRequestId": "PR_savid/a_1"}})
 
 	digest := func() string {
-		call, err := c.ReadGraphQL(t.Context(), merge)
+		call, err := c.ReadGraphQL(t.Context(), merge, everything)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -412,7 +430,7 @@ func TestDeepFragments(t *testing.T) {
 
 	start := time.Now()
 
-	if _, err := c.ReadGraphQL(t.Context(), body(t, query, nil)); err != nil {
+	if _, err := c.ReadGraphQL(t.Context(), body(t, query, nil), everything); err != nil {
 		t.Error(err)
 	}
 
@@ -434,9 +452,10 @@ func TestReadsWhatGHSends(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 
-	// These read across repos: gh pr status, gh repo list and gh ruleset list.
+	// These read across repos: gh pr status, gh repo list, gh ruleset list and
+	// gh pr view --json closingIssuesReferences.
 	// gh carries on without the project items.
-	refused := []string{"PullRequestStatus(", "RepositoryList(", "RepoRulesetList(", "ProjectItems("}
+	refused := []string{"PullRequestStatus(", "RepositoryList(", "RepoRulesetList(", "ProjectItems(", "closingIssuesReferences"}
 	lines := bufio.NewScanner(f)
 	lines.Buffer(nil, 1<<20)
 
@@ -445,7 +464,7 @@ func TestReadsWhatGHSends(t *testing.T) {
 			continue // its IDs are not this test's
 		}
 
-		_, err = c.ReadGraphQL(t.Context(), lines.Bytes())
+		_, err = c.ReadGraphQL(t.Context(), lines.Bytes(), everything)
 
 		no := slices.ContainsFunc(refused, func(s string) bool { return strings.Contains(lines.Text(), s) })
 		if (err != nil) != no {
@@ -474,7 +493,7 @@ func TestLookupFailure(t *testing.T) {
 
 	c.API = u
 
-	if _, err = c.ReadGraphQL(t.Context(), body(t, `{node(id:"R_savid/a"){id}}`, nil)); err == nil {
+	if _, err = c.ReadGraphQL(t.Context(), body(t, `{node(id:"R_savid/a"){id}}`, nil), everything); err == nil {
 		t.Error("read without knowing the repo")
 	}
 }

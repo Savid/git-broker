@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/savid/git-broker/pkg/policy"
@@ -19,6 +20,19 @@ type Ticket struct {
 	used   []string
 }
 
+// Admitted reports whether Check issued the ticket.
+func (t Ticket) Admitted() bool { return t.event != 0 }
+
+// Standing says whether a client can do anything at all.
+func (b *Broker) Standing(ctx context.Context, c Client) (policy.Decision, error) {
+	r, err := load(ctx, b.read, c, b.opt.Now(), nil)
+	if err != nil {
+		return policy.Decision{}, err
+	}
+
+	return policy.Standing(r), nil
+}
+
 // Check decides on a request. An allowed one is logged and spends any
 // single-use approval it relied on; a refused one is logged. One that needs an
 // approval is neither, until Raise.
@@ -28,7 +42,7 @@ func (b *Broker) Check(ctx context.Context, c Client, needs []policy.Need) (Tick
 		d      policy.Decision
 	)
 
-	err := b.write(ctx, func(t *tx) error {
+	err := b.write(ctx, func(ctx context.Context, t *tx) error {
 		r, err := load(ctx, t, c, t.now, nil)
 		if err != nil {
 			return err
@@ -59,7 +73,7 @@ func (b *Broker) Check(ctx context.Context, c Client, needs []policy.Need) (Tick
 		}
 
 		ticket = Ticket{Client: c, needs: needs, at: t.now, used: d.Used}
-		ticket.event, err = t.event(ctx, Event{Type: RequestAllowed, Needs: needs}.of(c))
+		ticket.event, err = t.event(ctx, Event{Type: RequestAllowed, Needs: needs, Approval: strings.Join(d.Relied, " ")}.of(c))
 
 		return err
 	})
@@ -69,7 +83,7 @@ func (b *Broker) Check(ctx context.Context, c Client, needs []policy.Need) (Tick
 
 // NoteRefusal logs a request that was refused before or after the policy.
 func (b *Broker) NoteRefusal(ctx context.Context, c Client, needs []policy.Need, reason string) error {
-	return b.write(ctx, func(t *tx) error {
+	return b.write(ctx, func(ctx context.Context, t *tx) error {
 		_, err := t.event(ctx, Event{Type: RequestRefused, Needs: needs, Reason: reason}.of(c))
 
 		return err
@@ -78,7 +92,7 @@ func (b *Broker) NoteRefusal(ctx context.Context, c Client, needs []policy.Need,
 
 // Finish logs how an admitted request ended.
 func (b *Broker) Finish(ctx context.Context, t Ticket, status int, reason string) error {
-	return b.write(ctx, func(w *tx) error {
+	return b.write(ctx, func(ctx context.Context, w *tx) error {
 		_, err := w.event(ctx, Event{Type: RequestFinished, Request: t.event, Status: status, Reason: reason}.of(t.Client))
 
 		return err
@@ -120,9 +134,8 @@ func (b *Broker) Watch(ctx context.Context, t Ticket) string {
 	}
 }
 
-// AskAhead checks needs that a client named itself. Only the action, repo and
-// branch count: what it says about them does not.
-func (b *Broker) AskAhead(ctx context.Context, c Client, needs []policy.Need) (policy.Decision, error) {
+// Preview decides on needs without logging or spending anything.
+func (b *Broker) Preview(ctx context.Context, c Client, needs []policy.Need) (policy.Decision, error) {
 	r, err := load(ctx, b.read, c, b.opt.Now(), nil)
 	if err != nil {
 		return policy.Decision{}, err

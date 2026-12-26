@@ -44,7 +44,7 @@ func TestRefusedPushes(t *testing.T) {
 
 	for branch, reason := range map[string]string{
 		"main-anything": "it may not push",
-		"agentx/y":      "It may push agent/*",
+		"agentx/y":      "It may push to agent/*",
 		"agent":         "it may not push",
 	} {
 		c.refused("cd a && git push origin HEAD:"+branch, reason)

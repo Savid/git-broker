@@ -2,7 +2,6 @@ package broker
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -86,7 +85,7 @@ func scanAccount(row scanner) (Account, error) {
 	}
 
 	a.Session, a.CreatedAt = time.Duration(session)*time.Millisecond, fromMillis(at)
-	err = json.Unmarshal([]byte(grants), &a.Grants)
+	err = strictJSON(grants, &a.Grants)
 
 	return a, err
 }
@@ -99,7 +98,7 @@ func (b *Broker) CreateAccount(ctx context.Context, by string, a Account) (Accou
 
 	secret, hash := newSecret("gbl_")
 
-	err := b.write(ctx, func(t *tx) error {
+	err := b.write(ctx, func(ctx context.Context, t *tx) error {
 		if _, err := readAccount(ctx, t, a.Name); err == nil {
 			return fmt.Errorf("%w: account %s exists", ErrConflict, a.Name)
 		}
@@ -126,7 +125,7 @@ func (b *Broker) UpdateAccount(ctx context.Context, by string, a Account) (Accou
 		return a, err
 	}
 
-	err := b.write(ctx, func(t *tx) error {
+	err := b.write(ctx, func(ctx context.Context, t *tx) error {
 		old, err := readAccount(ctx, t, a.Name)
 		if err != nil {
 			return err
@@ -160,7 +159,7 @@ func grantsJSON(grants []policy.Grant) string {
 func (b *Broker) NewLogin(ctx context.Context, by, name string) (string, error) {
 	secret, hash := newSecret("gbl_")
 
-	return secret, b.write(ctx, func(t *tx) error {
+	return secret, b.write(ctx, func(ctx context.Context, t *tx) error {
 		if _, err := readAccount(ctx, t, name); err != nil {
 			return err
 		}
@@ -181,7 +180,7 @@ func (b *Broker) NewLogin(ctx context.Context, by, name string) (string, error) 
 
 // DeleteAccount removes an account, with its sessions, tokens and approvals.
 func (b *Broker) DeleteAccount(ctx context.Context, by, name string) error {
-	return b.write(ctx, func(t *tx) error {
+	return b.write(ctx, func(ctx context.Context, t *tx) error {
 		if _, err := readAccount(ctx, t, name); err != nil {
 			return err
 		}

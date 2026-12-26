@@ -6,7 +6,7 @@
 //	credential get          for git: its login
 //	git-broker -Y sign ...             for git: sign a commit
 //	git-broker token [-only JSON] [-for 30m]
-//	git-broker ask REPO ACTION...      ask ahead, such as: ask savid/a merge push:main
+//	git-broker ask REPO ACTION...      ask ahead, such as: ask savid/a merge:main push:main
 //	git-broker exec GH ARGS...         run gh with its login set
 package main
 
@@ -274,7 +274,7 @@ func (c client) token(ctx context.Context, args []string, stdout io.Writer) erro
 
 func (c client) ask(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) < 2 {
-		return errors.New("say what for, such as: git-broker ask savid/a merge push:main")
+		return errors.New("say what for, such as: git-broker ask savid/a merge:main push:main")
 	}
 
 	repo := args[0]
@@ -413,7 +413,7 @@ func setup(ctx context.Context, args []string, stdout io.Writer) error {
 		{"--add", "credential." + strings.TrimSuffix(plain, "/") + ".helper", "!git-broker credential"},
 	}
 
-	if me.SigningEmail != "" {
+	if me.SigningEmail != "" && me.SigningKey != "" {
 		settings = append(settings,
 			[]string{"gpg.format", "ssh"},
 			[]string{"gpg.ssh.program", "git-broker"},
@@ -429,15 +429,21 @@ func setup(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 
+	reach := "git goes"
+
 	if strings.Contains(host, ":") {
 		fmt.Fprintln(stdout, "gh is not set up: it only talks to git-broker on port 443")
 	} else if _, err = exec.LookPath("gh"); err == nil {
 		if err = pass(ctx, "gh", "config", "set", "api_host", host, "--host", server); err != nil {
 			return fmt.Errorf("gh config: %w", err)
 		}
+
+		reach = "git and gh go"
+	} else {
+		fmt.Fprintln(stdout, "gh is not installed: run setup again once it is, or it goes around git-broker")
 	}
 
-	fmt.Fprintf(stdout, "git and gh now go through %s as %s\n", c.URL, me.Account)
+	fmt.Fprintf(stdout, "%s through %s as %s\n", reach, c.URL, me.Account)
 
 	return nil
 }

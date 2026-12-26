@@ -93,9 +93,10 @@ func (a *operations) RevokeApproval(ctx context.Context, params rest.RevokeAppro
 
 // account adds what the broker does not keep.
 func (a *operations) account(from broker.Account) (*rest.Account, error) {
+	// One missing key must not hide the other accounts.
 	key, err := a.Signer.Public(from.Name)
 	if err != nil {
-		return nil, err
+		a.log.Error("account has no signing key", "account", from.Name, "error", err)
 	}
 
 	if from.Grants == nil {
@@ -149,8 +150,9 @@ func (a *operations) CreateAccount(ctx context.Context, req *rest.NewAccount) (*
 		return nil, err
 	}
 
+	// Without its key the answer fails, and the login in it would be lost.
 	if err = a.Signer.Create(created.Name); err != nil {
-		return nil, err
+		return nil, errors.Join(err, a.Broker.DeleteAccount(ctx, callerOf(ctx).Name, created.Name))
 	}
 
 	out, err := a.account(created)

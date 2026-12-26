@@ -52,7 +52,9 @@ type Event struct {
 	Token   string    `json:"token,omitempty"` // its ID, never the token
 	Machine string    `json:"machine,omitempty"`
 	// By is the management login that did it.
-	By       string `json:"by,omitempty"`
+	By string `json:"by,omitempty"`
+	// Approval is the one this is about, or that an allowed request needed. A
+	// request can need several, with a space between them.
 	Approval string `json:"approval,omitempty"`
 	Limit    string `json:"limit,omitempty"`
 	// Request is the event that allowed the request this one finishes.
@@ -150,6 +152,17 @@ func (b *Broker) Events(ctx context.Context, after int64, f EventFilter, limit i
 	}
 
 	return events, rows.Err()
+}
+
+// CheckEvent refuses the ID of an event that has not happened. A reader has
+// one if the database was restored from a backup, and would wait in vain.
+func (b *Broker) CheckEvent(ctx context.Context, after int64) error {
+	last, err := b.LastEvent(ctx)
+	if err == nil && after > last {
+		return fmt.Errorf("%w: the newest event is %d, so the log was restored from a backup: read it again from there", ErrConflict, last)
+	}
+
+	return err
 }
 
 // LastEvent returns the ID of the newest event, or 0.
