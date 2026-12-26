@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -159,6 +161,12 @@ func fetch(ctx context.Context, bare, url, token string) error {
 		return err
 	}
 
+	// Nothing else works in this copy now, so a lock is from a fetch that was
+	// killed. git would refuse to go on.
+	if err := removeLocks(bare); err != nil {
+		return err
+	}
+
 	if _, err := (git{dir: bare}).run(ctx, nil, "init", "-q", "--bare"); err != nil {
 		return err
 	}
@@ -167,10 +175,43 @@ func fetch(ctx context.Context, bare, url, token string) error {
 	g := git{dir: bare, env: []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=" + auth}}
 
 	// A connection that went dead would otherwise hold the copy for good.
-	_, err := g.run(ctx, nil, "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=20", "fetch", "-q", "--prune", "--no-write-fetch-head",
-		url, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
+	// GitHub can be quiet for a while before it sends a large repo.
+	quiet := []string{"-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"}
+
+	if _, err := g.run(ctx, nil, append(quiet, "fetch", "-q", "--prune", "--no-write-fetch-head", url,
+		"+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")...); err != nil {
+		return err
+	}
+
+	// Which branch is the default one. An empty repo has none.
+	head, err := g.run(ctx, nil, append(quiet, "ls-remote", "--symref", url, "HEAD")...)
+	if err != nil {
+		return err
+	}
+
+	if m := headIs.FindStringSubmatch(head); m != nil {
+		_, err = g.run(ctx, nil, "symbolic-ref", "HEAD", m[1])
+	}
 
 	return err
+}
+
+var headIs = regexp.MustCompile(`^ref: (refs/heads/\S+)\tHEAD`)
+
+func removeLocks(dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	return fs.WalkDir(root.FS(), ".", func(path string, _ fs.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(path, ".lock") {
+			return root.Remove(path)
+		}
+
+		return err
+	})
 }
 
 type git struct {
@@ -310,25 +351,18 @@ func (g git) compare(ctx context.Context, updates []Update) (list []Change, diff
 	return list, Cut(diff), missing, nil
 }
 
-// base returns the commit to compare with: for a new branch, where it left the
-// branches the server has; otherwise what both sides share.
+// base returns the commit to compare with: what it shares with the old commit,
+// or for a new branch with the default one. Another branch would hide what is
+// on it already, which nobody may have looked at.
 func (g git) base(ctx context.Context, c Change) (string, error) {
-	with := []string{c.OldCommit}
-
-	if c.OldCommit == "" {
-		heads, err := g.run(ctx, nil, "for-each-ref", "--format=%(objectname)", "refs/heads")
-		if err != nil {
-			return "", err
-		}
-
-		with = strings.Fields(heads)
+	with := c.OldCommit
+	if with == "" {
+		with = "HEAD"
 	}
 
-	if len(with) > 0 {
-		// It fails when they share nothing.
-		if shared, err := g.run(ctx, nil, append([]string{"merge-base", c.NewCommit}, with...)...); err == nil {
-			return strings.TrimSpace(shared), nil
-		}
+	// It fails when they share nothing, or the repo is empty.
+	if shared, err := g.run(ctx, nil, "merge-base", c.NewCommit, with); err == nil {
+		return strings.TrimSpace(shared), nil
 	}
 
 	empty, err := g.run(ctx, strings.NewReader(""), "hash-object", "-t", "tree", "-w", "--stdin")

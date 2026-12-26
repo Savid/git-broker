@@ -71,13 +71,14 @@ func commit(t *testing.T, files map[string][]byte) (string, []byte) {
 	return id, git(id+"\n", "pack-objects", "-q", "--revs", "--stdout")
 }
 
-func newReader(t *testing.T) *changes.Reader {
+func newReader(t *testing.T) (*changes.Reader, string) {
 	t.Helper()
 
-	r := changes.NewReader(t.TempDir())
+	dir := t.TempDir()
+	r := changes.NewReader(dir)
 	t.Cleanup(r.Close)
 
-	return r
+	return r, dir
 }
 
 // A small upload can unpack to a lot. It must not end up in memory, and what
@@ -95,7 +96,9 @@ func TestLargeFiles(t *testing.T) {
 
 	runtime.ReadMemStats(&before)
 
-	list, diff, missing, err := newReader(t).Read(t.Context(), "a", srv.URL+"/savid/a", "real",
+	r, _ := newReader(t)
+
+	list, diff, missing, err := r.Read(t.Context(), "a", srv.URL+"/savid/a", "real",
 		[]changes.Update{{Old: none, New: id, Ref: "refs/heads/x"}}, bytes.NewReader(pack))
 	if err != nil {
 		t.Fatal(err)
@@ -113,6 +116,29 @@ func TestLargeFiles(t *testing.T) {
 
 	if !strings.Contains(missing, "1 changed files") || !strings.Contains(diff, "[cut:") || len(diff) > 250_000 {
 		t.Errorf("missing %q, diff of %d bytes", missing, len(diff))
+	}
+}
+
+// A fetch that was killed leaves a lock, which must not stop the next ones.
+func TestLeftoverLocks(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(github(t))
+	t.Cleanup(srv.Close)
+
+	r, dir := newReader(t)
+	id, pack := commit(t, map[string][]byte{"f": []byte("x\n")})
+
+	for range 2 {
+		if _, _, _, err := r.Read(t.Context(), "a", srv.URL+"/savid/a", "real", []changes.Update{{Old: none, New: id, Ref: "refs/heads/x"}}, bytes.NewReader(pack)); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, lock := range []string{"packed-refs.lock", "HEAD.lock", "config.lock"} {
+			if err := os.WriteFile(filepath.Join(dir, "a", lock), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
@@ -135,7 +161,7 @@ func TestDeadConnection(t *testing.T) {
 	}))
 	t.Cleanup(srv.CloseClientConnections)
 
-	r := newReader(t)
+	r, _ := newReader(t)
 	id, pack := commit(t, map[string][]byte{"f": []byte("x\n")})
 
 	read := func(repo string, wait time.Duration) (time.Duration, error) {
