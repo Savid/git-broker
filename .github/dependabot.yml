@@ -1,0 +1,44 @@
+# Weekly grouped updates. Keep the Go version in sync by hand.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      images:
+        patterns: ['*']
+    ignore:
+      # The Go version is pinned in several files (AGENTS.md) and moves in all of
+      # them, by hand. Dependabot still refreshes its digest when the image is
+      # rebuilt for the same version.
+      - dependency-name: golang
+        update-types: [version-update:semver-major, version-update:semver-minor, version-update:semver-patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      # A generator bump changes generated code, which needs `make generate`.
+      codegen:
+        patterns: ['github.com/ogen-go/*']
+      go-modules:
+        patterns: ['*']
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: go
