@@ -79,12 +79,16 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
 - **A push can reach what the repo's workflows can.** An agent that may push
   `agent/*` can change a script that an existing workflow runs there, and
   GitHub gives workflows the repo's Actions secrets. Set the repo's default
-  workflow permissions to read-only, protect `main` on GitHub too, and keep no
-  valuable secrets in it.
+  workflow permissions to read-only, and keep no valuable secrets in it.
+- **Protect `main` on GitHub too, and tick "Do not allow bypassing the above
+  settings".** git-broker acts as you, and without that tick GitHub lets you
+  past your own rule. Don't require an approving review: GitHub does not let you
+  approve your own pull requests, and the agent's are yours.
 
 1. **Make a fine-grained token** on GitHub for that one repo, with read and
    write access to Contents, Pull requests and Issues. Leave out Workflows and
-   Administration. Then:
+   Administration. Then, in a checkout of this repo on the host, with make, git
+   and Go 1.27:
 
    ```sh
    make build && sudo install build/bin/git-brokerd /usr/local/bin/
@@ -101,12 +105,13 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
 
    ```sh
    sudo sh -c 'cd /var/lib/git-broker &&
-     tailscale cert --cert-file tls.pem --key-file tls.key HOST.TAILNET.ts.net &&
+     tailscale cert --min-validity 720h --cert-file tls.pem --key-file tls.key HOST.TAILNET.ts.net &&
      chown git-broker tls.pem tls.key'
    ```
 
-   **Run the same command to renew it**, monthly from cron for example. The new
-   certificate is used without a restart. Without the `chown` it cannot be read,
+   **Run the same command every week to renew it**, from cron for example. It
+   fetches a new certificate once the old one has under 30 days left, which is
+   used without a restart. Without the `chown` it cannot be read,
    and everything stops when the old one runs out; the daemon's log says so from
    two weeks before.
 
@@ -145,8 +150,12 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
 
    ```sh
    git-broker setup https://HOST.TAILNET.ts.net /path/to/login
+   git config --global user.name "YOUR NAME"
    printf '#!/bin/sh\nexec git-broker exec /usr/bin/gh "$@"\n' > /usr/local/bin/gh && chmod +x /usr/local/bin/gh
    ```
+
+   If `gh` is not at `/usr/bin/gh`, put its real path there, and the script
+   somewhere earlier in the PATH.
 
    Remove any other GitHub login from the container, or it can go around
    git-broker. If you install `gh` later, run `setup` again.
@@ -156,8 +165,10 @@ container does waits for you to approve an `extend`, reading and signing too. A
 no holds for an hour. To undo it sooner, revoke the session and lift that limit.
 
 **Keep the container's login file as safe as a password.** It works from any
-machine and gives the account's standing access. A token it fetched, and
-anything you approved, works only on the machine that asked.
+machine and gives the account's standing access, signing included. A token it
+fetched, and anything you approved, works only on the machine that asked. If the
+login is used on another machine, the first one's tokens stop, and the log says
+`token.moved`.
 
 ## Keep the approving login away from agents
 
@@ -207,12 +218,14 @@ What an account may do is decided in this order:
    for the same action, repo and branch. **For a while covers a lot:** an hour of
    pushing to `main` includes force pushes and deleting it, and an hour of merging
    into `main` includes every pull request into it. GitHub's branch protection
-   still applies.
+   still applies, if you cannot bypass it.
 
 Repos carry their server, as in `github.com/savid/a`. `main` means that branch
 only, and `agent/*` everything below `agent/`. Branches apply to `push`, and to
 `merge` as the branch that is merged into. A field the API does not know is
-refused, so a misspelt `ask` cannot turn into standing access.
+refused, so a misspelt `ask` cannot turn into standing access. An account is
+refused too if one of its grants allows without asking what another one asks
+for. To allow every branch but `main`, use `["*", "!main"]`.
 
 ## What it does not do
 
@@ -224,6 +237,12 @@ refused, so a misspelt `ask` cannot turn into standing access.
   out, because they can be in another repo.
 - What you approve has to name its commit. So merging works through
   `gh pr merge` only, and `gh release create` needs `--target <commit>`.
+- A release with files cannot be allowed once, because each file is a request of
+  its own. Run `git-broker ask OWNER/REPO release` first and allow it for `5m`.
+- `gh pr edit --base` needs `merge` access to the new branch. Changing a tag
+  through `gh api` needs `release` as well as `push` to every branch.
+- Workflows can be started, run again, stopped, turned on and off. Nobody can
+  approve a deployment that waits, or a run from a fork.
 - A renamed or transferred repo stops working until a grant has its new name.
 - `gh codespace`, `gh attestation verify` and full `https://api.github.com`
   addresses ignore git-broker. They fail without another login.
@@ -244,10 +263,14 @@ refused, so a misspelt `ask` cannot turn into standing access.
   included, by anyone who knows their ID. That is how GitHub stores forks.
 - git-broker keeps copies of repos under its data directory to show what a
   waiting push would change. The first push to a large repo can come up before
-  its copy is there. Then the approval says so.
+  its copy is there. Then the approval says so. A new branch or tag is compared
+  with the default branch.
 - One account can run 32 requests at a time and have 3 pushes waiting. How many
   it makes over time is not limited, so it can use up GitHub's hourly allowance.
-- The log is never shortened.
+- **The log is never shortened**, and each request adds about 1 KB. If an agent
+  gets stuck in a loop and the disk fills up, git-broker refuses everything.
+- After a write, `may or may not have happened` means that GitHub's answer was
+  lost. Look at GitHub before you try again.
 
 ## Files
 
@@ -264,7 +287,8 @@ refused, so a misspelt `ask` cannot turn into standing access.
 is more than one file. A restore brings back what you revoked since. Before you
 start it again, compare what you remember with
 `git-brokerd login list`, and once it runs, check the accounts and limits. Tools
-that follow the log get an error, because it is behind what they have seen.
+that follow the log have to read it again from the start, with `after=0`: new
+events get IDs that they have seen already.
 
 `git-brokerd -h` lists the flags. If git-broker is down, git and `gh` stop, and
 unsigned local commits still work.
