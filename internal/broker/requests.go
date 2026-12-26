@@ -108,7 +108,7 @@ func (b *Broker) Watch(ctx context.Context, t Ticket) string {
 		changed := b.Changed()
 
 		// Judged at the time it was admitted, so that only changes count.
-		r, err := load(ctx, b.read, t.Client, t.at, t.used)
+		r, err := load(ctx, b.read, t.Client, t.at, &t)
 		if ctx.Err() != nil {
 			return ""
 		}

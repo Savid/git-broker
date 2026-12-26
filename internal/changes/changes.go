@@ -61,8 +61,14 @@ type Reader struct {
 	fetches sync.WaitGroup
 }
 
-// NewReader returns a reader that keeps its copies in dir.
+// NewReader returns a reader that keeps its copies in dir, which nothing else
+// uses. It removes what a crash left there.
 func NewReader(dir string) *Reader {
+	left, _ := filepath.Glob(filepath.Join(dir, "push-*"))
+	for _, path := range left {
+		_ = os.RemoveAll(path)
+	}
+
 	return &Reader{dir: dir, stop: make(chan struct{}), copies: map[string]chan struct{}{}}
 }
 

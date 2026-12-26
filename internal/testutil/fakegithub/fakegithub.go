@@ -171,6 +171,14 @@ func (s *Server) Retarget(full string, number int, base string) {
 	s.repos[strings.ToLower(full)].pulls[number-1].base = base
 }
 
+// MakePrivate changes a repo's visibility.
+func (s *Server) MakePrivate(full string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.repos[strings.ToLower(full)].private = true
+}
+
 // Requests returns everything received so far.
 func (s *Server) Requests() []Request {
 	s.mu.Lock()

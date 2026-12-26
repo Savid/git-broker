@@ -73,6 +73,7 @@ func TestMain(m *testing.M) {
 type options struct {
 	hold      time.Duration
 	tokenLife time.Duration
+	patience  time.Duration
 	// wrap puts something in front of the fake GitHub.
 	wrap func(http.Handler) http.Handler
 }
@@ -173,7 +174,7 @@ func newLab(t *testing.T, opt options) *lab {
 	l.gateway = gateway.New(log, gateway.Config{
 		Broker: l.broker, Signer: signer, Machine: machine.ByAddress(), URL: "https://example.com", Hold: opt.hold, Temp: filepath.Join(l.dir, "tmp"),
 		GitHub: github.New(github.Config{
-			Server: "github.com", Web: api, API: api, Uploads: api.JoinPath("/_uploads"), Tokens: filepath.Join(l.dir, "tokens"),
+			Server: "github.com", Web: api, API: api, Uploads: api.JoinPath("/_uploads"), Tokens: filepath.Join(l.dir, "tokens"), Patience: opt.patience,
 		}),
 		Changes: copies,
 	})

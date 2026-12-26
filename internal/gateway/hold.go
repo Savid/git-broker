@@ -383,14 +383,28 @@ func (x *exchange) answer(v any) {
 
 // decode reads a small JSON body. An empty one leaves into as it is.
 func (x *exchange) decode(into any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(x.w, x.r.Body, 64<<10))
-	dec.DisallowUnknownFields() // a misspelt limit would be no limit
-
-	if err := dec.Decode(into); err != nil && !errors.Is(err, io.EOF) {
+	if err := strictJSON(http.MaxBytesReader(x.w, x.r.Body, 64<<10), into); err != nil && !errors.Is(err, io.EOF) {
 		x.refuse(http.StatusBadRequest, "the request is not valid JSON, or has a field that is not known")
 
 		return false
 	}
 
 	return true
+}
+
+// strictJSON reads one value and nothing else. A misspelt limit would be no
+// limit.
+func strictJSON(r io.Reader, into any) error {
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(into); err != nil {
+		return err
+	}
+
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("more than one value")
+	}
+
+	return nil
 }

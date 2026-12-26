@@ -240,7 +240,8 @@ func parseID(prefix, s string) (int64, error) {
 	digits, ok := strings.CutPrefix(s, prefix)
 
 	id, err := strconv.ParseInt(digits, 10, 64)
-	if !ok || err != nil {
+	// t-01 would find t-1, and then be kept as a name that nothing has.
+	if !ok || err != nil || showID(prefix, id) != s {
 		return 0, fmt.Errorf("%s: %w", s, ErrNotFound)
 	}
 
@@ -282,9 +283,10 @@ func strictJSON(text string, into any) error {
 	return dec.Decode(into)
 }
 
-// load reads everything a decision about the client depends on. used are the
-// single-use approvals an admitted request has already spent.
-func load(ctx context.Context, q querier, c Client, now time.Time, used []string) (policy.Request, error) {
+// load reads everything a decision about the client depends on. For a request
+// that is running, that includes what has run out or been spent since it was
+// admitted, at now.
+func load(ctx context.Context, q querier, c Client, now time.Time, running *Ticket) (policy.Request, error) {
 	r := policy.Request{Now: now, Account: c.Account, Session: c.Session, Token: c.Token}
 
 	id, err := parseID(tokenID, c.Token)
@@ -293,13 +295,13 @@ func load(ctx context.Context, q querier, c Client, now time.Time, used []string
 	}
 
 	var (
-		until  int64
-		grants string
+		until         int64
+		state, grants string
 	)
 
-	err = q.QueryRowContext(ctx, `SELECT s.until, a.grants FROM tokens t
+	err = q.QueryRowContext(ctx, `SELECT s.until, s.state, a.grants FROM tokens t
 		JOIN sessions s ON s.id = t.session JOIN accounts a ON a.name = s.account
-		WHERE t.id = ? AND t.revoked = 0 AND t.until > ? AND s.state != 'revoked'`, id, now.UnixMilli()).Scan(&until, &grants)
+		WHERE t.id = ? AND t.revoked = 0 AND t.until > ? AND s.state != 'revoked'`, id, now.UnixMilli()).Scan(&until, &state, &grants)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrUnauthenticated
 	}
@@ -308,7 +310,10 @@ func load(ctx context.Context, q querier, c Client, now time.Time, used []string
 		return r, err
 	}
 
-	r.SessionUntil = fromMillis(until)
+	// Once it was seen to run out it stays so, even if the clock is set back.
+	if state == "open" || running != nil {
+		r.SessionUntil = fromMillis(until)
+	}
 
 	if err = strictJSON(grants, &r.Grants); err != nil {
 		return r, err
@@ -323,7 +328,7 @@ func load(ctx context.Context, q querier, c Client, now time.Time, used []string
 		r.Limits = append(r.Limits, l.policy())
 	}
 
-	r.Approvals, err = liveApprovals(ctx, q, c, now, used)
+	r.Approvals, err = liveApprovals(ctx, q, c, now, running)
 
 	return r, err
 }

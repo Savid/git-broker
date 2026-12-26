@@ -147,12 +147,12 @@ func readApproval(ctx context.Context, q querier, id string) (Approval, error) {
 	return a, notFound(err, "approval "+id)
 }
 
-// liveApprovals returns what was approved for a session, in the form the
-// policy takes. used are single-use approvals to count although they are spent.
+// liveApprovals returns what was approved for a client, in the form the policy
+// takes.
 //
 // They work only on the machine that asked. A session moves with its login, so
 // a copied login would otherwise take them along.
-func liveApprovals(ctx context.Context, q querier, c Client, now time.Time, used []string) ([]policy.Approval, error) {
+func liveApprovals(ctx context.Context, q querier, c Client, now time.Time, running *Ticket) ([]policy.Approval, error) {
 	list, err := queryApprovals(ctx, q, "WHERE session = ? AND machine = ? AND until > ? AND status IN ('allowed', 'expired', 'used') ORDER BY id DESC",
 		c.Session, c.Machine, now.UnixMilli())
 	if err != nil {
@@ -162,7 +162,7 @@ func liveApprovals(ctx context.Context, q querier, c Client, now time.Time, used
 	var out []policy.Approval
 
 	for _, a := range list {
-		if a.Status != Used || slices.Contains(used, a.ID) {
+		if a.Status == Allowed || running != nil && (a.Status == Expired || slices.Contains(running.used, a.ID)) {
 			out = append(out, policy.Approval{ID: a.ID, Needs: a.Needs, Once: a.Once, Until: a.Until})
 		}
 	}
@@ -224,7 +224,12 @@ func (b *Broker) Raise(ctx context.Context, c Client, needs []policy.Need, detai
 	}
 
 	err = b.write(ctx, func(ctx context.Context, t *tx) error {
-		// Another request may have asked while the details were read.
+		// Its session may have ended while the details were read.
+		if _, err = load(ctx, t, c, t.now, nil); err != nil {
+			return err
+		}
+
+		// Another request may have asked meanwhile.
 		if id, err = asked(ctx, t, c, needs, t.now); id != "" || err != nil {
 			return err
 		}
@@ -306,6 +311,10 @@ func (b *Broker) AnswerApproval(ctx context.Context, by, id string, answer Answe
 			return fmt.Errorf("%w: this request cannot be allowed once, so say how long to allow it for", ErrInvalid)
 		}
 
+		if err = t.mayStillAsk(ctx, a); answer.Allow && err != nil {
+			return err
+		}
+
 		a.Status, a.AnsweredAt, a.AnsweredBy = Refused, fromMillis(t.now.UnixMilli()), by
 
 		switch {
@@ -327,6 +336,25 @@ func (b *Broker) AnswerApproval(ctx context.Context, by, id string, answer Answe
 	})
 
 	return a, err
+}
+
+// mayStillAsk refuses a yes to something that the account's grants no longer
+// let it ask for.
+func (t *tx) mayStillAsk(ctx context.Context, a Approval) error {
+	if a.Needs[0].Action == policy.Extend {
+		return nil
+	}
+
+	account, err := readAccount(ctx, t, a.Account)
+	if err != nil {
+		return err
+	}
+
+	if !policy.MayAsk(account.Grants, a.Needs) {
+		return fmt.Errorf("%w: account %s may not ask for this any more", ErrConflict, a.Account)
+	}
+
+	return nil
 }
 
 func (t *tx) saveAnswer(ctx context.Context, a Approval) error {

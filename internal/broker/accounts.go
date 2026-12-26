@@ -138,6 +138,12 @@ func (b *Broker) UpdateAccount(ctx context.Context, by string, a Account) (Accou
 			return err
 		}
 
+		// A shorter length also holds for the session that is open.
+		if _, err = t.ExecContext(ctx, "UPDATE sessions SET until = min(until, ?) WHERE account = ? AND state = 'open'",
+			t.now.Add(a.Session).UnixMilli(), a.Name); err != nil {
+			return err
+		}
+
 		_, err = t.event(ctx, Event{Type: AccountChanged, Account: a.Name, By: by, Grants: a.Grants})
 
 		return err

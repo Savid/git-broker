@@ -19,10 +19,13 @@ while true; do
 		"$url/api/v1/events/stream?type=approval.requested" |
 		while IFS= read -r line; do
 			case $line in
-			'id: '*) echo "${line#id: }" > "$seen" ;;
-			'data: '*'"approval.requested"'*)
-				printf '%s\n' "${line#data: }" |
-					jq -r '"\(.approval)  \(.account) wants to \(.needs | map("\(.action) \(.detail // .ref // "") in \(.repo // "its session")") | join(" and "))"'
+			'id: '*) id=${line#id: } data= ;;
+			'data: '*) data=${line#data: } ;;
+			'') # the event is whole, so it counts as seen once it is printed
+				[ -n "$data" ] && printf '%s\n' "$data" |
+					jq -r 'select(.type == "approval.requested") | "\(.approval)  \(.account) wants to \(.needs | map("\(.action) \(.detail // .ref // "") in \(.repo // "its session")") | join(" and "))"' &&
+					echo "$id" > "$seen"
+				data=
 				;;
 			esac
 		done

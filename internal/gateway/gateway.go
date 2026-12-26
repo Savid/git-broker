@@ -23,7 +23,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/savid/git-broker/internal/broker"
@@ -66,7 +65,6 @@ type Config struct {
 type Gateway struct {
 	Config
 	log     *slog.Logger
-	public  publicRepos
 	running slots
 	kept    slots
 }
@@ -74,7 +72,7 @@ type Gateway struct {
 // New returns the gateway's handler.
 func New(log *slog.Logger, cfg Config) *Gateway {
 	return &Gateway{
-		Config: cfg, log: log, public: publicRepos{seen: map[string]visibility{}},
+		Config: cfg, log: log,
 		running: slots{max: maxRequests, taken: map[string]int{}}, kept: slots{max: maxKept, taken: map[string]int{}},
 	}
 }
@@ -202,11 +200,22 @@ func (x *exchange) describe(until time.Time) {
 
 func (x *exchange) issueToken(login, name string) {
 	var in struct {
-		Only policy.Scope `json:"only"`
-		For  string       `json:"for"`
+		Only json.RawMessage `json:"only"`
+		For  string          `json:"for"`
 	}
 	if !x.decode(&in) {
 		return
+	}
+
+	var only policy.Scope
+
+	// Whoever sends it wants less than everything.
+	if in.Only != nil {
+		if err := strictJSON(bytes.NewReader(in.Only), &only); err != nil || len(only.Repos)+len(only.Can)+len(only.Branches) == 0 {
+			x.refuse(http.StatusBadRequest, "only has to name repos, can or branches, and holds no other field")
+
+			return
+		}
 	}
 
 	life, err := time.ParseDuration(in.For)
@@ -216,7 +225,7 @@ func (x *exchange) issueToken(login, name string) {
 		return
 	}
 
-	secret, token, err := x.Broker.IssueToken(x.r.Context(), login, name, in.Only, life)
+	secret, token, err := x.Broker.IssueToken(x.r.Context(), login, name, only, life)
 	if err != nil {
 		x.fail(err)
 
@@ -523,55 +532,37 @@ func (x *exchange) markPublic(ctx context.Context, needs []policy.Need) error {
 		return err
 	}
 
+	// Asked anew for each request, or a repo that was made private would stay
+	// open for a while.
+	seen := map[string]bool{}
+
 	for i, n := range needs {
 		if !slices.ContainsFunc(account.Grants, func(g policy.Grant) bool { return g.NeedsPublic(n) }) {
 			continue
 		}
 
-		if needs[i].Public, err = x.public.check(ctx, x.GitHub, n); err != nil {
-			x.log.WarnContext(ctx, "could not check a repo's visibility", "repo", n.Repo, "error", err)
+		public, asked := seen[n.Repo]
+		if !asked {
+			if public, err = x.isPublic(ctx, n); err != nil {
+				x.log.WarnContext(ctx, "could not check a repo's visibility", "repo", n.Repo, "error", err)
+			}
+
+			seen[n.Repo] = public
 		}
+
+		needs[i].Public = public
 	}
 
 	return nil
 }
 
-// publicRepos remembers for a minute which repos are public.
-type publicRepos struct {
-	mu   sync.Mutex
-	seen map[string]visibility
-}
-
-type visibility struct {
-	public bool
-	at     time.Time
-}
-
-func (p *publicRepos) check(ctx context.Context, gh *github.Client, n policy.Need) (bool, error) {
-	p.mu.Lock()
-	v, ok := p.seen[n.Repo]
-	p.mu.Unlock()
-
-	if ok && time.Since(v.at) < time.Minute {
-		return v.public, nil
-	}
-
-	token, err := gh.Token([]policy.Need{n})
+func (x *exchange) isPublic(ctx context.Context, n policy.Need) (bool, error) {
+	token, err := x.GitHub.Token([]policy.Need{n})
 	if err != nil {
 		return false, err
 	}
 
-	public, err := gh.Public(ctx, n.Repo, token)
-	if err != nil {
-		return false, err
-	}
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	p.seen[n.Repo] = visibility{public, time.Now()}
-
-	return public, nil
+	return x.GitHub.Public(ctx, n.Repo, token)
 }
 
 // passed are the request headers GitHub sees. The rest stay here, above all
@@ -592,7 +583,7 @@ func (x *exchange) forward(ticket broker.Ticket) {
 
 	token, err := x.GitHub.Token(x.call.Needs)
 	if err != nil {
-		x.finish(ticket, http.StatusBadGateway, "no token for this repo")
+		x.finish(ticket, http.StatusForbidden, "no token for this repo")
 		x.fail(err)
 
 		return
@@ -613,9 +604,10 @@ func (x *exchange) forward(ticket broker.Ticket) {
 	}()
 
 	sw := &statusWriter{ResponseWriter: x.w, telling: x.telling, push: x.call.Push != nil}
-	problem := ""
+	problem, unanswered := "", false
 
 	proxy := &httputil.ReverseProxy{
+		Transport:     x.GitHub.Transport,
 		FlushInterval: -1,
 		ErrorLog:      slog.NewLogLogger(x.log.Handler(), slog.LevelDebug),
 		Rewrite:       func(p *httputil.ProxyRequest) { x.rewrite(p, token) },
@@ -623,14 +615,7 @@ func (x *exchange) forward(ticket broker.Ticket) {
 			return x.returned(res)
 		},
 		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, proxyErr error) {
-			problem = "GitHub could not be reached"
-
-			for _, known := range []error{errBadToken, errMoved} {
-				if errors.Is(proxyErr, known) {
-					problem = known.Error()
-				}
-			}
-
+			problem = explain(proxyErr)
 			x.log.WarnContext(ctx, "forwarding failed", "error", proxyErr)
 		},
 	}
@@ -651,6 +636,10 @@ func (x *exchange) forward(ticket broker.Ticket) {
 				problem = "GitHub refused the push"
 			}
 
+			if sw.status == 0 && problem != "" {
+				sw.status, unanswered = http.StatusBadGateway, true
+			}
+
 			x.finish(ticket, sw.status, problem)
 
 			if broken != nil {
@@ -662,12 +651,23 @@ func (x *exchange) forward(ticket broker.Ticket) {
 	}()
 
 	switch {
-	case sw.status != 0 || problem == "":
+	case !unanswered:
 	case x.telling: // git reads a report now, not a status
 		x.reject(problem)
 	default:
 		x.refuse(http.StatusBadGateway, problem)
 	}
+}
+
+// explain says what a client is told about a request that did not go through.
+func explain(err error) string {
+	for _, known := range []error{errBadToken, errMoved} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+
+	return "GitHub could not be reached"
 }
 
 func (x *exchange) rewrite(p *httputil.ProxyRequest, token string) {

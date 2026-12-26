@@ -157,6 +157,16 @@ func (g Grant) asksFor(n Need) bool {
 	return g.covers(n)
 }
 
+// MayAsk reports whether grants still let an account ask for needs. Whether
+// their repos are public was decided when it asked.
+func MayAsk(grants []Grant, needs []Need) bool {
+	return !slices.ContainsFunc(needs, func(n Need) bool {
+		n.Public = true
+
+		return !slices.ContainsFunc(grants, func(g Grant) bool { return g.asksFor(n) })
+	})
+}
+
 // NeedsPublic reports whether g could cover n if its repo is public.
 func (g Grant) NeedsPublic(n Need) bool {
 	n.Public = true

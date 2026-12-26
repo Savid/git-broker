@@ -77,6 +77,9 @@ func New(log *slog.Logger, cfg Config) (*Server, error) {
 // Stop ends the event streams, so that the daemon can shut down.
 func (s *Server) Stop() { s.stop() }
 
+// maxRequest is far more than any account's grants take.
+const maxRequest = 1 << 20
+
 // secure keeps answers out of caches and pages.
 func secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,6 +88,7 @@ func secure(next http.Handler) http.Handler {
 		h.Set("Cache-Control", "no-store")
 		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 
+		r.Body = http.MaxBytesReader(w, r.Body, maxRequest)
 		next.ServeHTTP(w, r)
 	})
 }

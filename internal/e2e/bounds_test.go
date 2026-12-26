@@ -374,7 +374,7 @@ func TestMisspeltFields(t *testing.T) {
 		}
 	}
 
-	c.refused(`git-broker token -only '{"repo":["github.com/savid/a"]}'`, "a field that is not known")
+	c.refused(`git-broker token -only '{"repo":["github.com/savid/a"]}'`, "holds no other field")
 }
 
 // The log says how a request ended even if its client left first.

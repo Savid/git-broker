@@ -185,6 +185,10 @@ func (c client) current(ctx context.Context) (token, error) {
 		}
 	}
 
+	return c.renew(ctx, path)
+}
+
+func (c client) renew(ctx context.Context, path string) (token, error) {
 	t, err := c.newToken(ctx, nil)
 	if err != nil {
 		return t, err
@@ -371,7 +375,13 @@ func setup(ctx context.Context, args []string, stdout io.Writer) error {
 		return errors.New("the URL has to start with https://")
 	}
 
-	t, err := c.current(ctx)
+	kept, err := cacheFile()
+	if err != nil {
+		return err
+	}
+
+	// A kept token may be another account's.
+	t, err := c.renew(ctx, kept)
 	if err != nil {
 		return err
 	}

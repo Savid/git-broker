@@ -7,6 +7,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -88,18 +89,36 @@ type Config struct {
 	// Tokens is a directory with one file per repo owner, plus an optional
 	// "default" for owners without one.
 	Tokens string
+	// Patience is how long GitHub can take to start an answer. Zero takes five
+	// minutes, which a large push can need.
+	Patience time.Duration
 }
 
 // Client holds the real tokens and asks GitHub what a call refers to.
 type Client struct {
 	Config
+	// Transport carries what is passed on. It gives up on a GitHub that went
+	// quiet.
+	Transport *http.Transport
+
 	http *http.Client
 }
 
 // New returns a client for one GitHub server.
 func New(cfg Config) *Client {
-	return &Client{Config: cfg, http: &http.Client{
-		Timeout: 15 * time.Second,
+	carry := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:     true,
+		TLSHandshakeTimeout:   10 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: cmp.Or(cfg.Patience, 5*time.Minute),
+		// One connection carries many requests, so a dead one has to be found.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second},
+	}
+
+	return &Client{Config: cfg, Transport: carry, http: &http.Client{
+		Transport: carry,
+		Timeout:   15 * time.Second,
 		// A redirect could carry a token to another host.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}

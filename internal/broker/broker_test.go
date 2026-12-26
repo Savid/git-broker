@@ -377,3 +377,132 @@ func TestInvalidChange(t *testing.T) {
 		t.Errorf("account %+v, %v", got, err)
 	}
 }
+
+// A name for a token that is almost right limits nothing, so it is refused.
+func TestLimitOnAlmostAToken(t *testing.T) {
+	t.Parallel()
+
+	b, _, agent, _ := setup(t)
+
+	for _, id := range []string{"t-01", "t-+1", "t-0", "t--1", "T-1", agent.Token + " "} {
+		if _, err := b.SetLimit(t.Context(), broker.Limit{On: policy.Target{Kind: policy.OnToken, ID: id}, Stop: true}); !errors.Is(err, broker.ErrNotFound) {
+			t.Errorf("a limit on %q: %v", id, err)
+		}
+	}
+
+	if _, err := b.SetLimit(t.Context(), broker.Limit{On: policy.Target{Kind: policy.OnToken, ID: agent.Token}, Stop: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := verdict(t, b, agent, push("x")); got != policy.Refuse {
+		t.Errorf("a stopped token: verdict %d", got)
+	}
+}
+
+// What has run out stays that way if the clock is set back.
+func TestClockSetBack(t *testing.T) {
+	t.Parallel()
+
+	b, c, agent, login := setup(t)
+
+	if _, err := b.AnswerApproval(t.Context(), "savid", raise(t, b, agent, push("")), broker.Answer{Allow: true, For: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+
+	start := c.now
+
+	c.now = start.Add(2 * time.Hour)
+	if err := b.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	c.now = start.Add(time.Minute)
+	if got := verdict(t, b, client(t, b, login, here), push("x")); got != policy.Ask {
+		t.Errorf("an approval that ran out: verdict %d", got)
+	}
+
+	c.now = start.Add(13 * time.Hour)
+	if err := b.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	c.now = start.Add(time.Minute)
+
+	_, d, err := b.Check(t.Context(), client(t, b, login, here), []policy.Need{{Action: policy.Read, Repo: repo}})
+	if err != nil || d.Verdict != policy.Ask || d.Ask[0].Action != policy.Extend {
+		t.Errorf("a session that ran out: %+v, %v", d, err)
+	}
+}
+
+// A question goes with the grant that let it be asked, and with its session.
+func TestQuestionNeedsItsGrant(t *testing.T) {
+	t.Parallel()
+
+	b, _, agent, _ := setup(t)
+	given := raise(t, b, agent, push(""))
+
+	if _, err := b.AnswerApproval(t.Context(), "savid", given, broker.Answer{Allow: true, For: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+
+	id := raise(t, b, agent, push("x"))
+	less := account()
+	less.Grants = less.Grants[:1]
+
+	if _, err := b.UpdateAccount(t.Context(), "savid", less); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := b.AnswerApproval(t.Context(), "savid", id, broker.Answer{Allow: true}); !errors.Is(err, broker.ErrConflict) {
+		t.Errorf("a yes to what may not be asked any more: %v", err)
+	}
+
+	if got := verdict(t, b, agent, push("x")); got != policy.Allow {
+		t.Errorf("an approval given before: verdict %d", got)
+	}
+
+	if _, err := b.AnswerApproval(t.Context(), "savid", id, broker.Answer{}); err != nil {
+		t.Errorf("a no: %v", err)
+	}
+
+	// The session ends while git-broker works out what to show.
+	if _, err := b.Raise(t.Context(), agent, push("y"), func() broker.Details {
+		if _, revokeErr := b.RevokeSession(t.Context(), "savid", agent.Session, ""); revokeErr != nil {
+			t.Error(revokeErr)
+		}
+
+		return broker.Details{}
+	}); !errors.Is(err, broker.ErrUnauthenticated) {
+		t.Errorf("asking after the session was revoked: %v", err)
+	}
+}
+
+func TestShorterSession(t *testing.T) {
+	t.Parallel()
+
+	b, c, agent, _ := setup(t)
+	read := []policy.Need{{Action: policy.Read, Repo: repo}}
+
+	change := func(session time.Duration) {
+		a := account()
+		a.Session = session
+
+		if _, err := b.UpdateAccount(t.Context(), "savid", a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	change(10 * time.Minute)
+	c.now = c.now.Add(9 * time.Minute)
+
+	if got := verdict(t, b, agent, read); got != policy.Allow {
+		t.Errorf("before its new end: verdict %d", got)
+	}
+
+	c.now = c.now.Add(time.Minute)
+	change(12 * time.Hour) // a longer one does not bring it back
+
+	if got := verdict(t, b, agent, read); got != policy.Ask {
+		t.Errorf("after its new end: verdict %d", got)
+	}
+}
