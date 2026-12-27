@@ -10,8 +10,9 @@ import (
 	"unicode/utf8"
 )
 
-// Text returns s with each hidden or control character as its code, such as
-// <U+001B>. Tabs and line ends stay.
+// Text returns s with each hidden, blank or control character as its code, such
+// as <U+001B>. Tabs, line ends and the plain space stay. Text that looks like
+// such a code comes out as <U+003C>U+001B>, so a real one can be told apart.
 func Text(s string) string { return show(s, true) }
 
 // Line does the same for text that belongs on one line, such as a file name.
@@ -21,22 +22,24 @@ func Line(s string) string { return show(s, false) }
 func show(s string, lines bool) string {
 	var out strings.Builder
 
-	var before rune // the last character that was kept
+	var before rune // what a joiner would belong to
 
 	for i, r := range s {
 		_, size := utf8.DecodeRuneInString(s[i:])
+		after := s[i+size:]
 
 		switch {
-		case lines && (r == '\t' || r == '\n' || r == '\r' && strings.HasPrefix(s[i+size:], "\n")):
+		case lines && (r == '\t' || r == '\n' || r == '\r' && strings.HasPrefix(after, "\n")):
 			before = 0
-		case joins(before, r):
+		case joins(before, r, after):
 			before = r
-		case hidden(r):
+		case hidden(r) || blank(r) || r == '<' && strings.HasPrefix(after, "U+"):
 			fmt.Fprintf(&out, "<U+%04X>", r)
 
 			before = 0
 
 			continue
+		case unicode.Is(unicode.Inherited, r): // an accent belongs to the letter before it
 		default:
 			before = r
 		}
@@ -55,31 +58,49 @@ func hidden(r rune) bool {
 		!unicode.Is(unicode.Prepended_Concatenation_Mark, r) // Arabic signs that do show
 }
 
+// blank reports whether r looks like a space and is not one, or means nothing
+// outside one font.
+func blank(r rune) bool {
+	switch r {
+	case ' ':
+		return false
+	case '\u2800', '\U0001d159', '\U00016fe4', '\U0001bc9d': // Braille, music, Khitan and shorthand
+		return true
+	}
+
+	return unicode.In(r, unicode.Zs, unicode.Co)
+}
+
 const (
 	nonJoiner = '\u200c'
 	joiner    = '\u200d'
 	asEmoji   = '\ufe0f'
+	keycap    = "\u20e3"
+	// emojiToo are the emoji that Unicode does not count as symbols.
+	emojiToo = "\u203c\u2049\u2139\u2194\u25fb\u25fc\u25fd\u25fe\u2934\u2935\u3030\u303d"
+	// skinTones follow a person or a hand.
+	skinTones = "\U0001f3fb\U0001f3fc\U0001f3fd\U0001f3fe\U0001f3ff"
 )
 
-// joins reports whether r belongs to the character before it. Persian, the
-// scripts of India and emoji need these. After a letter that English code
-// could use, or after one another, they would only hide something.
-func joins(before, r rune) bool {
+// joining are the scripts whose spelling needs joiners.
+var joining = []*unicode.RangeTable{
+	unicode.Arabic, unicode.Syriac, unicode.Mongolian, unicode.Devanagari, unicode.Bengali, unicode.Gurmukhi, unicode.Gujarati, unicode.Oriya,
+	unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Sinhala, unicode.Khmer, unicode.Myanmar,
+}
+
+// joins reports whether r belongs to the character before it. Elsewhere, or
+// after one another, these would only hide something.
+func joins(before, r rune, after string) bool {
 	switch r {
 	case asEmoji:
-		return before > unicode.MaxASCII && unicode.Is(unicode.So, before)
+		return unicode.Is(unicode.So, before) || strings.ContainsRune(emojiToo, before) ||
+			strings.ContainsRune("0123456789#*", before) && strings.HasPrefix(after, keycap)
 	case joiner:
-		return before == asEmoji || before > unicode.MaxASCII && (unicode.In(before, unicode.So, unicode.Sk) || ownScript(before))
+		return before == asEmoji || before >= '\u2600' && unicode.Is(unicode.So, before) || strings.ContainsRune(skinTones, before) ||
+			unicode.In(before, joining...)
 	case nonJoiner:
-		return ownScript(before)
+		return unicode.In(before, joining...)
 	}
 
 	return false
-}
-
-// ownScript reports whether r is a letter, or a mark on one, that does not
-// look like a Latin letter.
-func ownScript(r rune) bool {
-	return unicode.In(r, unicode.L, unicode.M) && !hidden(r) &&
-		!unicode.In(r, unicode.Latin, unicode.Greek, unicode.Cyrillic, unicode.Inherited, unicode.Common)
 }

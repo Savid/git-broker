@@ -80,6 +80,33 @@ func TestPushCannotHideLines(t *testing.T) {
 	}
 }
 
+// Bytes that are not text become one mark, however many they are. A diff that
+// was cut before them, or by them, still has to say so.
+func TestCutIsSaid(t *testing.T) {
+	t.Parallel()
+
+	for name, script := range map[string]string{
+		"one file":     `{ printf 'echo hello\n# '; head -c 250000 /dev/zero | tr '\0' '\377'; printf '\necho evil\n'; } > run.sh && git add . && git commit -qm x && git push origin HEAD:main`,
+		"a later file": `head -c 250000 /dev/zero | tr '\0' '\377' | fold -b -w 1000 > a.txt && echo evil > z.sh && git add . && git commit -qm x && git push origin HEAD:main`,
+		"a tag after the branch": `head -c 250000 /dev/zero | tr '\0' '\377' | fold -b -w 1000 > a.txt && git add . && git commit -qm x && git branch big &&
+			git checkout -q HEAD~1 && echo evil > z.sh && git add . && git commit -qm y && git tag a && git push origin big:main a`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			l := newLab(t, options{hold: 50 * time.Millisecond})
+			savid := l.admin()
+			c := l.container(agentIP, savid.account("container", "12h", grants()))
+			c.clone()
+			c.refused("cd a && "+script, "needs approval")
+
+			if a := savid.waiting(); strings.Contains(a.Diff, "evil") || !strings.HasSuffix(a.Diff, "\n[cut: the rest of the diff is not shown]\n") || !strings.Contains(a.Note, "too long to show") {
+				t.Errorf("note %q, diff of %d bytes ending in %q", a.Note, len(a.Diff), a.Diff[max(0, len(a.Diff)-100):])
+			}
+		})
+	}
+}
+
 func TestSignedMessageCannotHide(t *testing.T) {
 	t.Parallel()
 
@@ -110,16 +137,16 @@ func TestSignedMessageCannotHide(t *testing.T) {
 }
 
 // GitHub sends file names as they are. One with a line end must not make up
-// lines of the diff.
+// lines of the diff, and a removed line "-- b.md (modified)" no heading.
 func TestMergeCannotMakeUpLines(t *testing.T) {
 	t.Parallel()
 
-	files := []dict{{"filename": "a\n+good\x1b[2K", "status": "added", "patch": "+evil\r+good"}}
+	files := []dict{{"filename": "a\n+good\x1b[2K", "status": "added", "patch": "+evil\r+good\n--- b.md (modified)"}}
 	_, savid, c := withPull(t, options{hold: 50 * time.Millisecond, wrap: stub("/compare/", http.StatusOK, dict{"files": files})},
 		dict{"repos": []string{"github.com/savid/a"}, "can": []string{"merge"}, "branches": []string{"*"}, "ask": true})
 	c.refused("cd a && gh pr merge 1 --merge", "needs approval")
 
-	if a := savid.waiting(); a.Diff != "--- a<U+000A>+good<U+001B>[2K (added)\n+evil<U+000D>+good\n" {
+	if a := savid.waiting(); a.Diff != "=== \"a\\n+good\\x1b[2K\" (added)\n+evil<U+000D>+good\n--- b.md (modified)\n" {
 		t.Errorf("diff %q", a.Diff)
 	}
 }

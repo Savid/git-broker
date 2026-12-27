@@ -30,7 +30,15 @@ func TestText(t *testing.T) {
 		"Hindi and Chinese":       {"क्\u200dष 你好", "क्\u200dष 你好", "क्\u200dष 你好"},
 		"accents":                 {"Zürich, cafe\u0301", "Zürich, cafe\u0301", "Zürich, cafe\u0301"},
 		"emoji":                   {"❤\ufe0f\u200d🔥 👩🏽\u200d💻", "❤\ufe0f\u200d🔥 👩🏽\u200d💻", "❤\ufe0f\u200d🔥 👩🏽\u200d💻"},
-		"what it writes, again":   {"<U+001B>", "<U+001B>", "<U+001B>"},
+		"spaces that are not":     {"a\u00a0b\u3000\u2003c", "a<U+00A0>b<U+3000><U+2003>c", "a<U+00A0>b<U+3000><U+2003>c"},
+		"blank, or nobody knows":  {"a\u2800\U0001d159\U00016fe4\U0001bc9d\ue000", "a<U+2800><U+1D159><U+16FE4><U+1BC9D><U+E000>", "a<U+2800><U+1D159><U+16FE4><U+1BC9D><U+E000>"},
+		"joiners after others":    {"密\u200c한\u200dα\u200cա\u200d®\u200d´\u200d", "密<U+200C>한<U+200D>α<U+200C>ա<U+200D>®<U+200D>´<U+200D>", "密<U+200C>한<U+200D>α<U+200C>ա<U+200D>®<U+200D>´<U+200D>"},
+		"a joiner after a code":   {"\u2800\ufe0f\u200d", "<U+2800><U+FE0F><U+200D>", "<U+2800><U+FE0F><U+200D>"},
+		"not a keycap":            {"1\ufe0f2 a\ufe0f", "1<U+FE0F>2 a<U+FE0F>", "1<U+FE0F>2 a<U+FE0F>"},
+		"an accent hides nobody":  {"e\u0301\u200d", "e\u0301<U+200D>", "e\u0301<U+200D>"},
+		"an accent in Arabic":     {"م\u064e\u200cخ", "م\u064e\u200cخ", "م\u064e\u200cخ"},
+		"emoji that are not So":   {"1\ufe0f\u20e3 #\ufe0f\u20e3 ℹ\ufe0f ↔\ufe0f ‼\ufe0f ⁉\ufe0f ◾\ufe0f ⤴\ufe0f 〰\ufe0f", "1\ufe0f\u20e3 #\ufe0f\u20e3 ℹ\ufe0f ↔\ufe0f ‼\ufe0f ⁉\ufe0f ◾\ufe0f ⤴\ufe0f 〰\ufe0f", "1\ufe0f\u20e3 #\ufe0f\u20e3 ℹ\ufe0f ↔\ufe0f ‼\ufe0f ⁉\ufe0f ◾\ufe0f ⤴\ufe0f 〰\ufe0f"},
+		"a typed code":            {"<U+202E> < U+1 <u>", "<U+003C>U+202E> < U+1 <u>", "<U+003C>U+202E> < U+1 <u>"},
 		"bytes that are not text": {"a\xffb", "a\ufffdb", "a\ufffdb"},
 	} {
 		if got := visible.Text(tc.in); got != tc.text {
