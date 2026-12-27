@@ -654,3 +654,131 @@ func TestRevokedSessionLeavesTheList(t *testing.T) {
 
 	turnedAway(t, b, login, "10.0.0.2", "enough")
 }
+
+// Two machines that push each other out cannot make tokens and limits without
+// end. That does not keep the owner's machine out, and neither does it once the
+// login is replaced.
+func TestTokensOfTwoMachines(t *testing.T) {
+	t.Parallel()
+
+	b, c, _, login := setup(t)
+	narrow := policy.Scope{Repos: []string{repo}}
+	made := map[string]int{}
+
+	for i := range 400 {
+		machine := []string{"10.0.0.8", "10.0.0.9"}[i%2]
+
+		_, _, err := b.IssueToken(t.Context(), login, machine, narrow, 0)
+		if _, ok := errors.AsType[broker.RefusedError](err); ok {
+			continue
+		} else if err != nil {
+			t.Fatal(err)
+		}
+
+		made[machine]++
+	}
+
+	if made["10.0.0.8"] != 100 || made["10.0.0.9"] != 100 {
+		t.Errorf("made %v", made)
+	}
+
+	// Only the last token still needs its limit.
+	if limits, err := b.Limits(t.Context()); err != nil || len(limits) != 1 {
+		t.Errorf("%d limits in force, %v", len(limits), err)
+	}
+
+	owner := client(t, b, login, here)
+	if got := verdict(t, b, owner, read); got != policy.Allow {
+		t.Errorf("the owner's machine: verdict %d", got)
+	}
+
+	// A machine that has used up its own is refused, and pushes nobody out.
+	turnedAway(t, b, login, "10.0.0.8", "already fetched 100 tokens")
+
+	if got := verdict(t, b, owner, read); got != policy.Allow {
+		t.Errorf("after the other tried again: verdict %d", got)
+	}
+
+	// The copy may have worked from the owner's own address.
+	fresh, err := b.NewLogin(t.Context(), "savid", "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client(t, b, fresh, "10.0.0.8")
+
+	c.now = c.now.Add(time.Second)
+
+	if err = b.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if ended := len(logged(t, b, broker.LimitEnded)); ended != 200 {
+		t.Errorf("%d limits ended", ended)
+	}
+}
+
+func TestTokensOfSeveralMachines(t *testing.T) {
+	t.Parallel()
+
+	b, c, login := several(t, 2)
+
+	for range 100 {
+		client(t, b, login, "10.0.0.8")
+	}
+
+	turnedAway(t, b, login, "10.0.0.8", "already fetched 100 tokens")
+	client(t, b, login, "10.0.0.2")
+
+	c.now = c.now.Add(time.Hour)
+	client(t, b, login, "10.0.0.8")
+}
+
+func TestLimitOfATokenIsShort(t *testing.T) {
+	t.Parallel()
+
+	b, _, _, login := setup(t)
+
+	var long policy.Scope
+	for i := range 200 {
+		long.Repos = append(long.Repos, "github.com/savid/repo-"+strconv.Itoa(i))
+	}
+
+	if _, _, err := b.IssueToken(t.Context(), login, here, long, 0); !errors.Is(err, broker.ErrInvalid) {
+		t.Errorf("a token for 200 repos: %v", err)
+	}
+
+	long.Repos = long.Repos[:100]
+
+	if _, _, err := b.IssueToken(t.Context(), login, here, long, 0); err != nil {
+		t.Errorf("a token for 100 repos: %v", err)
+	}
+}
+
+// A person's limit on a token ends with it, and only that one.
+func TestLimitEndsWithItsToken(t *testing.T) {
+	t.Parallel()
+
+	b, _, login := several(t, 2)
+	one, two := client(t, b, login, "10.0.0.2"), client(t, b, login, "10.0.0.3")
+
+	for _, id := range []string{one.Token, two.Token} {
+		if _, err := b.SetLimit(t.Context(), broker.Limit{On: policy.Target{Kind: policy.OnToken, ID: id}, Stop: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := b.RevokeToken(t.Context(), "savid", one.Token); err != nil {
+		t.Fatal(err)
+	}
+
+	dead(t, b, one)
+
+	if limits, err := b.Limits(t.Context()); err != nil || len(limits) != 1 || limits[0].On.ID != two.Token {
+		t.Errorf("limits %+v, %v", limits, err)
+	}
+
+	if got := verdict(t, b, two, read); got != policy.Refuse {
+		t.Errorf("the other token: verdict %d", got)
+	}
+}

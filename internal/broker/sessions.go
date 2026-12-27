@@ -85,14 +85,25 @@ func sessionName(a Account, machine string) string {
 	return a.Name + "@" + machine
 }
 
-// maxTokens is how many working tokens one session can have.
-const maxTokens = 100
+const (
+	// maxTokens is how many tokens that have not run out one machine can have
+	// in a session. Those that were replaced count, or two machines that push
+	// each other out could make any number. They count for each machine, so that
+	// one with a copied login cannot use up what another needs.
+	maxTokens = 100
+	// maxOnly is how many bytes a token's own limit can have.
+	maxOnly = 4 << 10
+)
 
 // IssueToken exchanges an account's login for a token that works only from
 // machine. only narrows the token, and cannot widen it. life shortens it.
 func (b *Broker) IssueToken(ctx context.Context, login, machine string, only policy.Scope, life time.Duration) (string, Token, error) {
 	if err := only.Validate(); err != nil {
 		return "", Token{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	if len(toJSON(only)) > maxOnly {
+		return "", Token{}, fmt.Errorf("%w: only is longer than %d bytes", ErrInvalid, maxOnly)
 	}
 
 	if life <= 0 || life > b.opt.TokenLife {
@@ -213,13 +224,13 @@ func (t *tx) findPlace(ctx context.Context, a Account, c Client) (full, err erro
 }
 
 func (t *tx) addToken(ctx context.Context, c Client, hash string, until time.Time) (Token, error) {
-	var working int
-	if err := t.QueryRowContext(ctx, "SELECT count(*) FROM tokens WHERE session = ? AND revoked = 0 AND until > ?", c.Session, t.now.UnixMilli()).Scan(&working); err != nil {
+	var made int
+	if err := t.QueryRowContext(ctx, "SELECT count(*) FROM tokens WHERE session = ? AND machine = ? AND until > ?", c.Session, c.Machine, t.now.UnixMilli()).Scan(&made); err != nil {
 		return Token{}, err
 	}
 
-	if working >= maxTokens {
-		return Token{}, RefusedError{fmt.Sprintf("this session already has %d tokens; wait for some to end", working)}
+	if made >= maxTokens {
+		return Token{}, RefusedError{fmt.Sprintf("this machine already fetched %d tokens; wait for some to run out, within an hour", made)}
 	}
 
 	res, err := t.ExecContext(ctx, "INSERT INTO tokens (hash, session, machine, until) VALUES (?, ?, ?, ?)", hash, c.Session, c.Machine, until.UnixMilli())
@@ -294,11 +305,36 @@ func (t *tx) leaveOtherMachines(ctx context.Context, c Client) error {
 		return err
 	}
 
-	if _, err := t.ExecContext(ctx, "UPDATE tokens SET revoked = 1 WHERE session = ? AND machine != ?", c.Session, c.Machine); err != nil {
+	if err := t.endTokens(ctx, "session = ? AND machine != ?", c.Session, c.Machine); err != nil {
 		return err
 	}
 
 	_, err := t.event(ctx, Event{Type: TokenMoved, Reason: "from " + from.String}.of(c))
+
+	return err
+}
+
+// endTokens revokes the tokens that match a fixed condition. The limits on them
+// end too, since nothing is left to limit: the next sweep removes them.
+func (t *tx) endTokens(ctx context.Context, which string, args ...any) error {
+	if _, err := t.ExecContext(ctx, `UPDATE limits SET until = ? WHERE on_kind = 'token'
+		AND on_id IN (SELECT 't-' || id FROM tokens WHERE revoked = 0 AND `+which+")", append([]any{t.now.UnixMilli()}, args...)...); err != nil {
+		return err
+	}
+
+	_, err := t.ExecContext(ctx, "UPDATE tokens SET revoked = 1 WHERE "+which, args...)
+
+	return err
+}
+
+// endAllTokens does so when a person ends them. They then no longer count, so
+// that whoever used up the tokens of a machine does not keep it out.
+func (t *tx) endAllTokens(ctx context.Context, which string, args ...any) error {
+	if err := t.endTokens(ctx, which, args...); err != nil {
+		return err
+	}
+
+	_, err := t.ExecContext(ctx, "UPDATE tokens SET until = min(until, ?) WHERE "+which, append([]any{t.now.UnixMilli()}, args...)...)
 
 	return err
 }
@@ -356,8 +392,8 @@ func (b *Broker) RevokeToken(ctx context.Context, by, id string) error {
 			return notFound(scanErr, "token "+id)
 		}
 
-		if _, execErr := t.ExecContext(ctx, "UPDATE tokens SET revoked = 1 WHERE id = ?", n); execErr != nil {
-			return execErr
+		if endErr := t.endTokens(ctx, "id = ?", n); endErr != nil {
+			return endErr
 		}
 
 		_, logErr := t.event(ctx, Event{Type: TokenRevoked, Account: account, Session: session, Token: id, By: by})
@@ -431,7 +467,7 @@ func (t *tx) endSessions(ctx context.Context, by, which, arg, why string) error 
 			return err
 		}
 
-		if _, err = t.ExecContext(ctx, "UPDATE tokens SET revoked = 1 WHERE session = ?", c.Session); err != nil {
+		if err = t.endAllTokens(ctx, "session = ?", c.Session); err != nil {
 			return err
 		}
 

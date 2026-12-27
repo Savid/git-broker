@@ -321,6 +321,9 @@ for. To allow every branch but `main`, use `["*", "!main"]`.
   waiting push would change. The first push to a large repo can come up before
   its copy is there. Then the approval says so. A new branch or tag is compared
   with the default branch.
+- One machine can fetch 100 tokens an hour, and what `-only` narrows one to can
+  have 4 KB. Containers that share a login by mistake push each other out with
+  every command, and use this up.
 - One account can run 32 requests at a time and have 3 pushes waiting, on all its
   machines together. How many
   it makes over time is not limited, so it can use up GitHub's hourly allowance.

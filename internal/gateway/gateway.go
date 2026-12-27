@@ -223,8 +223,8 @@ func (x *exchange) issueToken(login, name string) {
 	}
 
 	life, err := time.ParseDuration(in.For)
-	if in.For != "" && (err != nil || life <= 0) {
-		x.refuse(http.StatusBadRequest, "for is a duration such as 30m")
+	if in.For != "" && (err != nil || life < time.Minute) { // shorter ones would hardly count towards how many it can have
+		x.refuse(http.StatusBadRequest, "for is a duration such as 30m, and at least 1m")
 
 		return
 	}

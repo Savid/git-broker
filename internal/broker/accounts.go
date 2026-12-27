@@ -233,7 +233,7 @@ func (b *Broker) NewLogin(ctx context.Context, by, name string) (string, error) 
 			return err
 		}
 
-		if _, err := t.ExecContext(ctx, "UPDATE tokens SET revoked = 1 WHERE session IN (SELECT id FROM sessions WHERE account = ?)", name); err != nil {
+		if err := t.endAllTokens(ctx, "session IN (SELECT id FROM sessions WHERE account = ?)", name); err != nil {
 			return err
 		}
 
