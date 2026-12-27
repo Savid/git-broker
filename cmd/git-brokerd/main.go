@@ -175,6 +175,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 func database(data string) string { return filepath.Join(data, "git-broker.db") }
 
 func serve(ctx context.Context, log *slog.Logger, o options) error {
+	if err := changes.CheckTools(); err != nil {
+		return err
+	}
+
 	cert, err := httpd.LoadCertificate(log, o.tlsCert, o.tlsKey)
 	if err != nil {
 		return err

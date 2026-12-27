@@ -98,7 +98,8 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
 
    Paste the token, then press Enter and Ctrl-D. Its file is named after the
    repo's owner, in lower case. Use the same command to replace it, and leave no
-   old token beside it. git-brokerd also needs git on its host.
+   old token beside it. git-brokerd also needs `git` and `sh` in
+   its PATH, and does not start without them.
 
 2. **Get a certificate** for the name clients will use. `gh` accepts no port,
    so that name has to answer on 443. On Tailscale:

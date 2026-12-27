@@ -214,6 +214,18 @@ func removeLocks(dir string) error {
 	})
 }
 
+// CheckTools reports what is missing from PATH to work out a push. Without it
+// approvals would still be asked for, and show nothing.
+func CheckTools() error {
+	for _, name := range []string{"git", "sh"} {
+		if _, err := exec.LookPath(name); err != nil {
+			return fmt.Errorf("git-brokerd runs %s to show what a push would change: install it, or add its directory to the service's PATH: %w", name, err)
+		}
+	}
+
+	return nil
+}
+
 type git struct {
 	dir string
 	env []string

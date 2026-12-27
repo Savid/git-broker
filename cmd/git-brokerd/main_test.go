@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -100,5 +102,41 @@ func TestGitHubAddresses(t *testing.T) {
 
 	if _, err := gitHub(options{fakeGitHub: "localhost"}); err == nil {
 		t.Error("accepted an address without a scheme")
+	}
+}
+
+// Without its tools an approval would show nothing, so it must not come up. A
+// missing certificate, which is what comes next, shows that it got past them.
+func TestToolsAreNeeded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tools   []string
+		wantErr string
+	}{
+		"nothing": {nil, "runs git "},
+		"no git":  {[]string{"sh"}, "runs git "},
+		"no sh":   {[]string{"git"}, "runs sh "},
+		"both":    {[]string{"git", "sh"}, "missing.pem"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, tool := range tc.tools {
+				if err := os.WriteFile(filepath.Join(dir, tool), nil, 0o700); err != nil { //nolint:gosec // a tool has to be executable
+					t.Fatal(err)
+				}
+			}
+
+			t.Setenv("PATH", dir)
+
+			data := filepath.Join(t.TempDir(), "data")
+
+			err := run(t.Context(), []string{"-url", "https://broker.example", "-tls-cert", "missing.pem", "-tls-key", "missing.key", "-data", data}, &bytes.Buffer{}, &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("starting = %v, want %q", err, tc.wantErr)
+			}
+
+			if _, err = os.Stat(data); !os.IsNotExist(err) {
+				t.Errorf("it made its data directory: %v", err)
+			}
+		})
 	}
 }
