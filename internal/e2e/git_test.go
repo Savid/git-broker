@@ -97,3 +97,37 @@ func TestPushOptionsAreRefused(t *testing.T) {
 
 	c.ok("cd a && git push origin HEAD:agent/one")
 }
+
+// What git sends differs with how it pushes.
+func TestOrdinaryPushes(t *testing.T) {
+	t.Parallel()
+
+	l := newLab(t, options{})
+	savid := l.admin()
+	c := l.container(agentIP, savid.account("container", "12h", grants()))
+	c.clone()
+	c.ok("git clone -q --depth 1 https://github.com/savid/a shallow && cd shallow && git commit -q --allow-empty -m shallow")
+	c.ok("cd a && head -c 3000000 /dev/urandom > big && git add big && git commit -q -m big")
+
+	for _, script := range []string{
+		"cd a && git push origin HEAD:agent/chunked", // after an empty push that tests the login
+		"cd a && git -c http.postBuffer=50000000 push origin HEAD:agent/whole",
+		"cd a && git push --atomic origin HEAD:agent/one HEAD:agent/two",
+		"cd a && git push origin :agent/one",
+		"cd a && git push origin :agent/two HEAD:agent/three",
+		"cd a && git push -q origin HEAD:agent/quiet",
+		"cd a && git -c protocol.version=0 push origin HEAD:agent/v0",
+		"cd a && git -c protocol.version=1 push origin HEAD:agent/v1",
+		"cd shallow && git push origin HEAD:agent/shallow",
+	} {
+		c.ok(script)
+	}
+
+	for branch, there := range map[string]bool{
+		"chunked": true, "whole": true, "one": false, "two": false, "three": true, "quiet": true, "v0": true, "v1": true, "shallow": true,
+	} {
+		if (l.github.Head("savid/a", "agent/"+branch) != "") != there {
+			t.Errorf("agent/%s is there: %v", branch, !there)
+		}
+	}
+}

@@ -2,12 +2,12 @@ package github
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -19,12 +19,12 @@ type Push struct {
 	Updates []RefUpdate
 	// SideBand says that the client shows messages while it waits.
 	SideBand bool
-	// options says that push options follow the branches.
-	options bool
+	// refused is why it cannot be passed on, whatever its branches are.
+	refused error
 }
 
 // SkipToPack reads past the front of an upload to its commits. ReadGit has
-// refused the ones where anything else comes in between.
+// refused every upload that holds anything between the two.
 func SkipToPack(r io.Reader) error {
 	_, err := readUpdates(r)
 
@@ -97,16 +97,20 @@ func (c *Client) ReadGit(r *http.Request) (*Call, error) {
 }
 
 func (c *Call) readPush(r *http.Request, repo string) error {
-	if r.Header.Get("Content-Encoding") != "" {
+	if encoded(r) {
 		return refuse("a compressed push cannot be checked")
 	}
 
 	var seen bytes.Buffer
 
-	push, err := readUpdates(io.TeeReader(r.Body, &seen))
+	front := io.TeeReader(r.Body, &seen)
+
+	push, err := readUpdates(front)
 	if err != nil {
 		return err
 	}
+
+	push.checkPack(front)
 
 	r.Body = struct {
 		io.Reader
@@ -135,15 +139,33 @@ func (c *Call) readPush(r *http.Request, repo string) error {
 		c.need(n)
 	}
 
-	// Refused for announcing them, even if none follow: what they do is up to
-	// the server, and some can make a private repo public.
-	if push.options {
-		return refuse("push options are not passed on, because some servers change a repo's settings by them. Push without -o, and look for push.pushOption in your git config")
+	// Only now, so that the refusal names every branch.
+	if push.refused != nil {
+		return push.refused
 	}
 
 	c.seal(fmt.Sprint(push.Updates))
 
 	return nil
+}
+
+// encoded reports whether the request says that its body is in another form,
+// in any of its headers.
+func encoded(r *http.Request) bool { return len(r.Header.Values("Content-Encoding")) > 0 }
+
+// checkPack refuses an upload that goes on with anything but commits. The
+// server could read there what nobody has checked.
+func (p *Push) checkPack(r io.Reader) {
+	start := make([]byte, 4)
+
+	_, err := io.ReadFull(r, start)
+	if errors.Is(err, io.EOF) { // it only deletes, or tests a login
+		return
+	}
+
+	if p.refused == nil && (err != nil || len(p.Updates) == 0 || string(start) != "PACK") {
+		p.refused = errUnreadable
+	}
 }
 
 func (u RefUpdate) describe(name string) string {
@@ -180,6 +202,26 @@ func readLine(r io.Reader) ([]byte, error) {
 	return line, nil
 }
 
+// capability is what a client can announce with a push: what git and other
+// clients send, and what adds nothing to the upload.
+var capability = regexp.MustCompile(`^(report-status|report-status-v2|side-band-64k|quiet|atomic|delete-refs|ofs-delta|(object-format|agent|session-id)=[!-~]+)$`)
+
+var errOptions = refuse("push options are not passed on, because some servers change a repo's settings by them. Push without -o, and look for push.pushOption in your git config")
+
+// announce reads the capabilities behind a branch.
+func (p *Push) announce(caps string) {
+	for c := range strings.SplitSeq(strings.TrimSuffix(caps, "\n"), " ") {
+		switch {
+		case c == "" || capability.MatchString(c):
+			p.SideBand = p.SideBand || c == "side-band-64k"
+		case strings.Contains(strings.ToLower(c), "push-options"):
+			p.refused = errOptions
+		case p.refused == nil:
+			p.refused = refuse("the push announces something that git-broker does not know")
+		}
+	}
+}
+
 // readUpdates reads pkt-lines up to the first flush, the way git's own
 // receive-pack does.
 func readUpdates(r io.Reader) (*Push, error) {
@@ -191,10 +233,12 @@ func readUpdates(r io.Reader) (*Push, error) {
 			return push, err
 		}
 
-		command, caps, _ := strings.Cut(string(line), "\x00")
-		command = strings.TrimSuffix(command, "\n")
+		command, caps, more := strings.Cut(string(line), "\x00")
+		if !more {
+			command = strings.TrimSuffix(command, "\n")
+		}
 
-		if id, ok := strings.CutPrefix(command, "shallow "); ok && objectID.MatchString(id) {
+		if id, ok := strings.CutPrefix(command, "shallow "); ok && !more && objectID.MatchString(id) {
 			continue
 		}
 
@@ -207,14 +251,7 @@ func readUpdates(r io.Reader) (*Push, error) {
 			return nil, refuse("one push can change up to %d branches and tags", maxRefs)
 		}
 
-		has := strings.Fields(strings.ReplaceAll(caps, "\x00", " "))
-		push.SideBand = push.SideBand || slices.Contains(has, "side-band-64k")
-		// Git takes push-options=anything for it too.
-		push.options = push.options || slices.ContainsFunc(has, func(s string) bool {
-			name, _, _ := strings.Cut(s, "=")
-
-			return name == "push-options"
-		})
+		push.announce(caps)
 		push.Updates = append(push.Updates, RefUpdate{Old: f[0], New: f[1], Ref: f[2]})
 	}
 }

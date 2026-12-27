@@ -232,7 +232,8 @@ for. To allow every branch but `main`, use `["*", "!main"]`.
 - Keys, webhooks, collaborators, secrets, forks, repo settings and auto-merge
   are refused for everyone. So are large files (LFS).
 - Push options (`git push -o`) are refused, because some servers change a repo's
-  settings by them. A `push.pushOption` in the git config counts too.
+  settings by them. A `push.pushOption` in the git config counts too. So is a
+  push that announces anything else that git-broker does not know.
 - Some `gh` commands read across repos and are refused: `gh pr status`,
   `gh search`, `gh repo list`, `gh ruleset list` and
   `gh pr view --json closingIssuesReferences`. Titles of linked issues are left
