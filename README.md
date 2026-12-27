@@ -88,7 +88,8 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
 1. **Make a fine-grained token** on GitHub for that one repo, with read and
    write access to Contents, Pull requests and Issues. Leave out Workflows and
    Administration. Then, in a checkout of this repo on the host, with make, git
-   and Go 1.27:
+   and the newest patch release of Go 1.27. Go 1.27.4 builds it too, but lacks
+   later security fixes; `make vuln` shows which of them matter here.
 
    ```sh
    make build && sudo install build/bin/git-brokerd /usr/local/bin/
@@ -295,7 +296,7 @@ unsigned local commits still work.
 
 ## Development
 
-Go 1.27 and golangci-lint 2.16 (`.tool-versions`). `make check` runs everything;
+Go 1.27.4 or newer and golangci-lint 2.16 (`.tool-versions`). `make check` runs everything;
 see [AGENTS.md](AGENTS.md).
 
 ## License
