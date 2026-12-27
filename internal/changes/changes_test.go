@@ -76,7 +76,7 @@ func newReader(t *testing.T) (*changes.Reader, string) {
 	t.Helper()
 
 	dir := t.TempDir()
-	r := changes.NewReader(dir)
+	r := changes.NewReader(dir, nil)
 	t.Cleanup(r.Close)
 
 	return r, dir
