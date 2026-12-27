@@ -4,18 +4,21 @@ package changes
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -167,33 +170,93 @@ func (r *Reader) refresh(ctx context.Context, bare, url, token string) error {
 	}
 }
 
-// through returns the environment that sends git the way git-broker's own
-// requests to address go. git's rules for proxies are not quite Go's, so it is
-// told the outcome.
-func (r *Reader) through(ctx context.Context, address string) ([]string, error) {
+// route is how git reaches a server.
+type route struct {
+	env []string
+	// login matches the proxy's login, however git may print it.
+	login *regexp.Regexp
+}
+
+var proxyPorts = map[string]string{"http": "80", "https": "443", "socks5": "1080", "socks5h": "1080"}
+
+// through sends git the way git-broker's own requests to address go. git's
+// rules for proxies are not quite Go's, so it is told the outcome, in a form
+// that both read the same.
+func (r *Reader) through(ctx context.Context, address string) (route, error) {
 	if r.proxy == nil {
-		return nil, nil
+		return route{}, nil
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, http.NoBody)
 	if err != nil {
-		return nil, err
+		return route{}, err
 	}
 
 	proxy, err := r.proxy(req)
-	if err != nil || proxy == nil {
-		return nil, err
+	if err != nil {
+		// Go's error holds the address, with the password in it.
+		return route{}, errors.New("the address of the proxy cannot be read")
 	}
 
-	use := *proxy
+	if proxy == nil {
+		return route{}, nil
+	}
+
+	port, ok := proxyPorts[proxy.Scheme]
+	if !ok {
+		return route{}, errors.New("the proxy is of a kind that git-broker does not know")
+	}
+
+	// git takes another port than Go if there is none.
+	use := url.URL{Scheme: proxy.Scheme, Host: net.JoinHostPort(proxy.Hostname(), cmp.Or(proxy.Port(), port))}
 	if use.Scheme == "socks5" {
 		use.Scheme = "socks5h" // Go lets the proxy look names up, too
 	}
 
-	return []string{"http_proxy=" + use.String(), "https_proxy=" + use.String()}, nil
+	var login *regexp.Regexp
+
+	if proxy.User != nil {
+		// Without a password git would ask for one.
+		password, _ := proxy.User.Password()
+		use.User = url.UserPassword(proxy.User.Username(), password)
+		login = spellings(use.User)
+	}
+
+	// Go sends its login at once, and as Basic only.
+	return route{[]string{"http_proxy=" + use.String(), "https_proxy=" + use.String(), "GIT_HTTP_PROXY_AUTHMETHOD=basic"}, login}, nil
 }
 
-func fetch(ctx context.Context, bare, url, token string, through []string) error {
+// spellings matches a login in every form it could be printed in.
+func spellings(login *url.Userinfo) *regexp.Regexp {
+	user := login.Username()
+	password, _ := login.Password()
+	escaped, escapedPassword, _ := strings.Cut(login.String(), ":")
+
+	list := []string{
+		login.String(), user + ":" + password, base64.StdEncoding.EncodeToString([]byte(user + ":" + password)),
+		password, escapedPassword, url.QueryEscape(password), url.PathEscape(password), user + "@", escaped + "@",
+	}
+
+	// The user can be the secret, if there is no password.
+	if password == "" {
+		list = append(list, user, escaped)
+	}
+
+	list = slices.DeleteFunc(list, func(s string) bool { return s == "" || s == ":" || s == "@" })
+	slices.SortFunc(list, func(a, b string) int { return len(b) - len(a) }) // the longest that fits
+
+	for i, s := range list {
+		list[i] = regexp.QuoteMeta(s)
+	}
+
+	if len(list) == 0 {
+		return nil
+	}
+
+	return regexp.MustCompile("(?i)" + strings.Join(list, "|"))
+}
+
+func fetch(ctx context.Context, bare, url, token string, by route) error {
 	if err := os.MkdirAll(bare, 0o700); err != nil {
 		return err
 	}
@@ -209,11 +272,12 @@ func fetch(ctx context.Context, bare, url, token string, through []string) error
 	}
 
 	auth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
-	g := git{dir: bare, env: append([]string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=" + auth}, through...)}
+	g := git{dir: bare, env: append([]string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=" + auth}, by.env...), login: by.login}
 
 	// A connection that went dead would otherwise hold the copy for good.
 	// GitHub can be quiet for a while before it sends a large repo.
-	quiet := []string{"-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"}
+	// A redirect would take the token along, to wherever it leads.
+	quiet := []string{"-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60", "-c", "http.followRedirects=false"}
 
 	if _, err := g.run(ctx, nil, append(quiet, "fetch", "-q", "--prune", "--no-write-fetch-head", url,
 		"+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")...); err != nil {
@@ -257,6 +321,8 @@ type git struct {
 	// limited caps git's memory. What a client uploads can unpack to far more
 	// than it sent.
 	limited bool
+	// login is taken out of what git says when it fails.
+	login *regexp.Regexp
 }
 
 // maxMemory is what a limited git may use, in KiB.
@@ -302,7 +368,12 @@ func (g git) runUpTo(ctx context.Context, limit int, in io.Reader, args ...strin
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 
 	if err = cmd.Run(); err != nil && !stdout.full {
-		return "", false, fmt.Errorf("git: %w: %.200s", errors.Join(err, ctx.Err()), stderr.String())
+		said := stderr.String()
+		if g.login != nil {
+			said = g.login.ReplaceAllString(said, "[login]")
+		}
+
+		return "", false, fmt.Errorf("git: %w: %.200s", errors.Join(err, ctx.Err()), said)
 	}
 
 	return stdout.String(), stdout.full, nil
