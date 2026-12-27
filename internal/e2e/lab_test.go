@@ -320,9 +320,12 @@ type approval struct {
 	Session string `json:"session"`
 	Machine string `json:"machine"`
 	Exact   bool   `json:"exact"`
-	Diff    string `json:"diff"`
-	Note    string `json:"note"`
-	Needs   []struct {
+
+	ExtendsBy string `json:"extendsBy"`
+
+	Diff  string `json:"diff"`
+	Note  string `json:"note"`
+	Needs []struct {
 		Action, Repo, Ref, Detail string
 	} `json:"needs"`
 	Changes []struct {

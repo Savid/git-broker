@@ -2789,7 +2789,9 @@ func (s *Server) handleStreamEventsRequest(args [0]string, argsEscaped bool, w h
 //
 // Needs the `manage` right. It applies to the next request, and cuts off running ones that it no
 // longer allows. Approvals already given stay until they end or are revoked. A shorter session length
-// also cuts the open session to at most that long from now.
+// also cuts the open session to at most that long from now. A longer one starts with the next session,
+// or when this one is extended: the open session keeps its end. To start it now, revoke the session
+// and lift the limit that sets.
 //
 // PUT /api/v1/accounts/{name}
 func (s *Server) handleUpdateAccountRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {

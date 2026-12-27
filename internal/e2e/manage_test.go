@@ -256,7 +256,7 @@ func TestBadManagementRequests(t *testing.T) {
 		"a name with a path":     {"POST", "/accounts", dict{"name": "../x", "session": "12h", "grants": read}, 400},
 		"a repo with no server":  {"POST", "/accounts", dict{"name": "x", "session": "12h", "grants": []dict{{"repos": []string{"savid/a"}, "can": []string{"read"}}}}, 400},
 		"an unknown action":      {"POST", "/accounts", dict{"name": "x", "session": "12h", "grants": []dict{{"repos": []string{"github.com/savid/a"}, "can": []string{"admin"}}}}, 400},
-		"a session too long":     {"POST", "/accounts", dict{"name": "x", "session": "25h", "grants": read}, 400},
+		"a session too long":     {"POST", "/accounts", dict{"name": "x", "session": "721h", "grants": read}, 400},
 		"no such account":        {"PUT", "/accounts/nobody", dict{"session": "12h", "grants": read}, 404},
 		"a limit on nobody":      {"POST", "/limits", dict{"on": dict{"kind": "account", "id": "contaner"}, "stop": true}, 404},
 		"a limit on nothing":     {"POST", "/limits", dict{"on": dict{"kind": "account"}, "stop": true}, 400},
