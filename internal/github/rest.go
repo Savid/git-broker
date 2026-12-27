@@ -435,7 +435,7 @@ func readFirst(r *http.Request, repo string, mayRead MayRead) error {
 func (c *Call) readBody(r *http.Request, limit int) (any, error) {
 	c.Body = []byte{}
 
-	if r.Header.Get("Content-Encoding") != "" {
+	if encoded(r) {
 		return nil, refuse("the request could not be read")
 	}
 
@@ -454,8 +454,10 @@ func (c *Call) readBody(r *http.Request, limit int) (any, error) {
 		return nil, nil //nolint:nilnil // no body is not an error
 	}
 
-	if kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); kind != "" && kind != "application/json" {
-		return nil, refuse("API writes have to be JSON")
+	for _, v := range r.Header.Values("Content-Type") {
+		if kind, _, typeErr := mime.ParseMediaType(v); typeErr != nil || kind != "application/json" {
+			return nil, refuse("API writes have to be JSON")
+		}
 	}
 
 	body, err := decodeJSON(raw)
