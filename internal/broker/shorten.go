@@ -2,6 +2,7 @@ package broker
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/savid/git-broker/internal/changes"
@@ -15,6 +16,7 @@ const (
 	maxField  = 1 << 10 // of one name in an event
 	maxLogged = 4 << 10 // of an event's needs
 	maxReason = 4 << 10 // of an event's reason
+	maxPath   = 4 << 10 // of the path of an API call
 	maxFiles  = 128 << 10
 )
 
@@ -22,22 +24,45 @@ const (
 func (e Event) shorten() Event {
 	e.Reason = cut(e.Reason, maxReason)
 
-	kept, size := []policy.Need(nil), 0
-
-	for _, n := range e.Needs {
+	needs := make([]policy.Need, len(e.Needs))
+	for i, n := range e.Needs {
 		n.Repo, n.Ref, n.Detail = cut(n.Repo, maxField), cut(n.Ref, maxField), cut(n.Detail, maxField)
-
-		// The first one always fits, because its fields do.
-		if size += len(toJSON(n)); size > maxLogged {
-			break
-		}
-
-		kept = append(kept, n)
+		needs[i] = n
 	}
 
-	e.Needs, e.NeedsOmitted = kept, len(e.Needs)-len(kept)
+	// At least one fits, because its fields do.
+	needs = fit(needs, maxLogged)
+	e.Needs, e.NeedsOmitted = needs, len(e.Needs)-len(needs)
 
 	return e
+}
+
+// fit returns the items that fit into most bytes, in their order. The shortest
+// go first: whoever made the list picks its order and can put anything into it,
+// but one long name takes no short one's place.
+func fit[T any](list []T, most int) []T {
+	sizes, order := make([]int, len(list)), make([]int, len(list))
+	for i := range list {
+		sizes[i], order[i] = len(toJSON(list[i]))+1, i
+	}
+
+	slices.SortStableFunc(order, func(a, b int) int { return sizes[a] - sizes[b] })
+
+	kept, size := 0, 0
+	for kept < len(order) && size+sizes[order[kept]] <= most {
+		size += sizes[order[kept]]
+		kept++
+	}
+
+	order = order[:kept]
+	slices.Sort(order)
+
+	out := make([]T, kept)
+	for i, from := range order {
+		out[i] = list[from]
+	}
+
+	return out
 }
 
 // cut shortens s until it takes no more than most bytes as JSON.
@@ -57,22 +82,20 @@ func cut(s string, most int) string {
 	return s + mark
 }
 
-// limitFiles bounds the list of files that an approval shows. Each branch gets
-// the same share, so that a long list cannot hide what happens to another one.
-func (d Details) limitFiles() Details {
+// shorten bounds what an approval shows. Each branch gets the same share for its
+// files, so that a long list cannot hide what happens to another one.
+func (d Details) shorten() Details {
 	list, left := make([]changes.Change, len(d.Changes)), 0
 
 	for i, c := range d.Changes {
-		size, kept := 0, 0
-
-		for ; kept < len(c.Files); kept++ {
-			if size += len(toJSON(c.Files[kept])) + 1; size > maxFiles/len(d.Changes) {
-				break
-			}
+		files := make([]changes.File, len(c.Files))
+		for k, f := range c.Files {
+			f.Path = cut(f.Path, maxField)
+			files[k] = f
 		}
 
-		left += len(c.Files) - kept
-		c.Files = c.Files[:kept]
+		c.Files = fit(files, maxFiles/len(d.Changes))
+		left += len(files) - len(c.Files)
 		list[i] = c
 	}
 
@@ -80,6 +103,12 @@ func (d Details) limitFiles() Details {
 
 	if left > 0 {
 		d = d.noting(fmt.Sprintf("the lists of files leave out %d changed files", left))
+	}
+
+	if d.Request != nil {
+		r := *d.Request
+		r.Path = cut(r.Path, maxPath)
+		d.Request = &r
 	}
 
 	return d

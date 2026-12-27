@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -23,20 +24,20 @@ const (
 	pruneBytes = 4 << 20
 	// rowSize is about what a row takes besides its data, with the indexes.
 	rowSize = 128
-	// clockJump is how far the clock can move between two looks, and how long
-	// nothing is removed by its age after it moved further.
-	clockJump = 24 * time.Hour
+	// pruneSpan is how much of the log goes by its age in one look: the oldest
+	// hour that is there. That is far more than comes in between two looks, and
+	// yet a clock that is wrong for a while does not cost much of the log.
+	pruneSpan = time.Hour
 )
 
 // pruningSchema is what pruning adds to schema.sql. A build that does not know
 // it can still use the database, so the schema's version stays as it is.
 const pruningSchema = `
 CREATE TABLE IF NOT EXISTS pruning (
-	one        INTEGER PRIMARY KEY CHECK (one = 1),
-	through    INTEGER NOT NULL, -- the newest event that was removed
-	checked_at INTEGER NOT NULL  -- when the age of events was last looked at
+	one     INTEGER PRIMARY KEY CHECK (one = 1),
+	through INTEGER NOT NULL -- the newest event that was removed
 ) STRICT;
-INSERT OR IGNORE INTO pruning (one, through, checked_at) VALUES (1, 0, 0);
+INSERT OR IGNORE INTO pruning (one, through) VALUES (1, 0);
 CREATE INDEX IF NOT EXISTS events_by_time ON events (at);`
 
 // logSizes is about how many bytes of the log are each account's. Events that
@@ -65,31 +66,26 @@ func (s *logSizes) add(more map[string]int64) int64 {
 
 // largest returns the account that takes the most, with the size of its ended
 // approvals added, and what all of them take.
-func (s *logSizes) largest(approvals map[string]int64, except map[string]bool) (account string, found bool, total int64) {
+func (s *logSizes) largest(approvals map[string]int64) (account string, total int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	all := maps.Clone(approvals)
+	for name, size := range s.of {
+		all[name] += size
+	}
+
 	var most int64
 
-	take := func(name string, size int64) {
-		if size > most && !except[name] {
-			account, found, most = name, true, size
+	for name, size := range all {
+		total += size
+
+		if size > most {
+			account, most = name, size
 		}
 	}
 
-	for name, size := range s.of {
-		take(name, size+approvals[name])
-	}
-
-	total = s.total
-
-	for name, size := range approvals {
-		total += size
-
-		take(name, s.of[name]+size)
-	}
-
-	return account, found, total
+	return account, total
 }
 
 func (b *Broker) keepShort(ctx context.Context) {
@@ -97,63 +93,53 @@ func (b *Broker) keepShort(ctx context.Context) {
 		return
 	}
 
-	for {
-		full, err := b.prune(ctx)
-		if err != nil && ctx.Err() == nil {
+	ticker := time.NewTicker(pruneEvery)
+	defer ticker.Stop()
+
+	for old := true; ; {
+		var err error
+		if old {
+			err = b.pruneOld(ctx)
+		}
+
+		full, largeErr := b.pruneLarge(ctx)
+		if err = errors.Join(err, largeErr); err != nil && ctx.Err() == nil {
 			b.log.ErrorContext(ctx, "could not remove old events", "error", err)
 		}
 
-		// If it is still too large, trying again at once would not help.
+		// If it is still too large, trying again at the next write would not
+		// help.
 		wake := b.tooLarge
 		if full || err != nil {
 			wake = nil
 		}
 
-		if !sleep(ctx, pruneRest, nil) || !sleep(ctx, pruneEvery, wake) {
+		select {
+		case <-ctx.Done():
 			return
+		case <-ticker.C:
+			old = true
+		case <-wake:
+			old = false // its pace is what a wrong clock is allowed to cost
 		}
 	}
 }
 
-// sleep waits for d or for wake, and returns false if ctx ends first.
-func sleep(ctx context.Context, d time.Duration, wake <-chan struct{}) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-
-	select {
-	case <-ctx.Done():
-		return false
-	case <-wake:
-	case <-timer.C:
-	}
-
-	return true
-}
-
-// Prune removes events and ended approvals that are older than KeepLog. If the
-// rest takes more than MaxLog, it then removes the oldest of whichever account
-// takes the most, until a tenth of MaxLog is free: an account that fills the
-// log erases its own past before anyone else's.
+// Prune removes events and ended approvals that are older than KeepLog, an hour
+// of the log at a time. If the rest takes more than MaxLog, it then removes the
+// oldest of whichever account takes the most, until a tenth of MaxLog is free:
+// an account that fills the log erases its own past before anyone else's.
 //
 // What explains something in force stays, and so does what the owner did, until
 // KeepLog is over. Only one Prune may run at a time.
 func (b *Broker) Prune(ctx context.Context) error {
-	_, err := b.prune(ctx)
+	if err := b.pruneOld(ctx); err != nil {
+		return err
+	}
+
+	_, err := b.pruneLarge(ctx)
 
 	return err
-}
-
-// prune also reports whether the log is still too large.
-func (b *Broker) prune(ctx context.Context) (full bool, err error) {
-	if err = b.measure(ctx); err != nil {
-		return false, err
-	}
-
-	if err = b.pruneOld(ctx); err != nil {
-		return false, err
-	}
-
-	return b.pruneLarge(ctx)
 }
 
 // measure adds up what was in the log when the database was opened. What came
@@ -182,91 +168,52 @@ func (b *Broker) pruneOld(ctx context.Context) error {
 		return nil
 	}
 
-	if wait, err := b.clockMoved(ctx); err != nil || wait {
-		return err
+	cutoff := b.opt.Now().Add(-b.opt.KeepLog).UnixMilli()
+	end := int64(math.MaxInt64) // of the oldest hour, once that is known
+
+	oldest := func(e Event, _ int64) bool {
+		at := e.At.UnixMilli()
+		end = min(end, at+pruneSpan.Milliseconds())
+
+		return at < end
 	}
 
-	cutoff := b.opt.Now().Add(-b.opt.KeepLog).UnixMilli()
-	removed := 0
-
-	for from := (place{at: math.MinInt64}); ; {
-		found, err := b.look(ctx, func(Event, int64) bool { return true },
+	for from := (place{at: math.MinInt64}); from.at < end; {
+		found, err := b.look(ctx, oldest,
 			"WHERE at < ? AND (at, id) > (?, ?) ORDER BY at, id LIMIT ?", cutoff, from.at, from.id, pruneBatch)
 		if err != nil {
 			return err
+		}
+
+		if found.seen == 0 {
+			break
 		}
 
 		if err = b.remove(ctx, found); err != nil {
 			return err
 		}
 
-		removed += len(found.ids)
-
-		if from = found.last; found.seen == 0 {
-			break
-		}
+		from = found.last
 	}
 
-	if removed > 0 {
-		b.log.InfoContext(ctx, "removed old events", "events", removed)
-	}
-
-	_, err := b.removeApprovals(ctx, "max(requested_at, expires_at, answered_at, until) < ?", cutoff)
+	_, err := b.removeApprovals(ctx, "max(requested_at, expires_at, answered_at, until) < ?", min(cutoff, end))
 
 	return err
 }
 
-// clockMoved says whether to leave old events alone, because the clock moved
-// ahead by more than a day since the last look. It may be wrong, and would make
-// everything look old. If it was git-broker that was away, the day it waits does
-// no harm.
-func (b *Broker) clockMoved(ctx context.Context) (bool, error) {
-	now := b.opt.Now()
-
-	if b.checked.IsZero() {
-		// A database from before pruning only has the time of its last event.
-		var at int64
-		if err := b.read.QueryRowContext(ctx, `SELECT coalesce(nullif((SELECT checked_at FROM pruning), 0),
-			(SELECT at FROM events ORDER BY id DESC LIMIT 1), ?)`, now.UnixMilli()).Scan(&at); err != nil {
-			return false, err
-		}
-
-		b.checked = fromMillis(at)
-	}
-
-	ahead := now.Sub(b.checked)
-	b.checked = now
-
-	if ahead > clockJump {
-		b.moved = now
-		b.log.WarnContext(ctx, "the clock is far ahead of the last time that old events were looked for; if it is wrong, put it right within a day, because then they are removed",
-			"ahead", ahead.String())
-	}
-
-	if !b.moved.IsZero() && !now.Before(b.moved) && now.Sub(b.moved) < clockJump {
-		return true, nil // not saved, so that a restart waits again
-	}
-
-	b.moved = time.Time{}
-
-	return false, b.write(ctx, func(ctx context.Context, t *tx) error {
-		_, err := t.ExecContext(ctx, "UPDATE pruning SET checked_at = ?", now.UnixMilli())
-
-		return err
-	})
-}
-
+// pruneLarge reports whether the log is still too large. Then the account that
+// takes the most has nothing left that may go, and the others keep what they
+// have: they are not what fills the log.
 func (b *Broker) pruneLarge(ctx context.Context) (full bool, err error) {
 	if b.opt.MaxLog <= 0 {
 		return false, nil
 	}
 
-	var (
-		removed = map[string]int{}
-		from    = map[string]int64{}
-		done    = map[string]bool{} // has nothing left that may go
-		limit   = b.opt.MaxLog
-	)
+	if err = b.measure(ctx); err != nil {
+		return false, err
+	}
+
+	limit, removed, from := b.opt.MaxLog, map[string]int{}, map[string]int64{}
 
 	for {
 		approvals, sizeErr := approvalSizes(ctx, b.read)
@@ -274,53 +221,59 @@ func (b *Broker) pruneLarge(ctx context.Context) (full bool, err error) {
 			return false, sizeErr
 		}
 
-		account, found, total := b.sizes.largest(approvals, done)
-		if total <= limit || !found {
-			full = total > b.opt.MaxLog
-
+		account, total := b.sizes.largest(approvals)
+		if total <= limit {
 			break
 		}
 
 		limit = b.opt.MaxLog / 10 * 9
-		excess := total - limit
 
-		events, lookErr := b.look(ctx, func(e Event, before int64) bool {
-			return before < excess && !byOwner(e)
-		}, "WHERE account = ? AND id > ? ORDER BY id LIMIT ?", account, from[account], pruneBatch)
-		if lookErr != nil {
-			return false, lookErr
+		seen, gone, last, accountErr := b.pruneAccount(ctx, account, from[account], total-limit)
+		if accountErr != nil {
+			return false, accountErr
 		}
 
-		if err = b.remove(ctx, events); err != nil {
-			return false, err
+		removed[account] += gone
+		from[account] = last
+
+		if seen == 0 && gone == 0 {
+			full = total > b.opt.MaxLog
+
+			break
 		}
-
-		from[account] = events.last.id
-
-		// Its approvals go as far back as its events do, but none that still
-		// decide whether it may ask again.
-		before := b.opt.Now().Add(-askLife - askAgain).UnixMilli()
-		if events.seen > 0 {
-			before = min(before, events.last.at)
-		}
-
-		gone, goneErr := b.removeApprovals(ctx, "account = ? AND max(requested_at, answered_at, until) < ?", account, before)
-		if goneErr != nil {
-			return false, goneErr
-		}
-
-		removed[account] += len(events.ids) + gone
-		done[account] = events.seen == 0
 	}
 
 	for account, n := range removed {
-		if n > 0 {
-			b.log.WarnContext(ctx, "the log reached its largest size, so events were removed before their time; this account takes the most, so see what it is doing",
-				"account", account, "removed", n, "max_bytes", b.opt.MaxLog)
-		}
+		b.log.WarnContext(ctx, "the log reached its largest size, and this account takes the most: see what it is doing",
+			"account", account, "removed", n, "max_bytes", b.opt.MaxLog, "still_too_large", full)
 	}
 
 	return full, nil
+}
+
+// pruneAccount removes some of the account's oldest events, from the one with
+// ID after on, and the ended approvals from before them.
+func (b *Broker) pruneAccount(ctx context.Context, account string, after, excess int64) (seen, gone int, last int64, err error) {
+	events, err := b.look(ctx, func(e Event, before int64) bool {
+		return before < excess && !byOwner(e)
+	}, "WHERE account = ? AND id > ? ORDER BY id LIMIT ?", account, after, pruneBatch)
+	if err != nil {
+		return 0, 0, after, err
+	}
+
+	if err = b.remove(ctx, events); err != nil {
+		return 0, 0, after, err
+	}
+
+	// Those of the last two hours still decide whether it may ask again.
+	before := b.opt.Now().Add(-askLife - askAgain).UnixMilli()
+	if events.seen > 0 {
+		before, after = min(before, events.last.at), events.last.id
+	}
+
+	gone, err = b.removeApprovals(ctx, "account = ? AND max(requested_at, answered_at, until) < ?", account, before)
+
+	return events.seen, len(events.ids) + gone, after, err
 }
 
 // place is where an event is in the log.

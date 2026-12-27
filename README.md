@@ -297,14 +297,18 @@ everything:
   stay.
 - 1 GB is about 1.7 million ordinary requests, or 270,000 made as large as
   possible. An agent can make that many within minutes. **It then erases its
-  own past first**, the evidence of what it did included, and no other
-  account's while it takes more than they do. `-max-log` never removes changes
+  own past**, the evidence of what it did included, and no other account's while
+  it takes more than they do. If the account that takes the most has nothing left
+  that may go, such as approvals of the last two hours, the log goes over the
+  limit instead. `-max-log` never removes changes
   to accounts and logins, limits you set or lift, or what you revoke, but it
   does remove your answers to the agent's requests. The daemon's log warns when
   it happens. To keep everything, follow the event stream with a tool that saves
   it elsewhere.
-- If the clock moves ahead by more than a day, nothing is removed by age for a
-  day, and the daemon's log says so. A wrong clock can be put right until then.
+- `-max-log` counts what the log holds. The database file can take twice that,
+  because of how it fills its pages.
+- At most an hour of the log goes by its age each minute, the oldest first. A
+  clock that is far ahead takes a day and a half to cost you 90 days of it.
 - An approval that has ended keeps which commits it was about, but not the list
   of files or the request's body.
 - A tool that follows the log and was away for too long gets `stream.missed`.

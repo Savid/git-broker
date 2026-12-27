@@ -71,8 +71,6 @@ type Broker struct {
 	measured bool  // whether sizes include what was there by then
 	sizes    logSizes
 	tooLarge chan struct{} // wakes whoever prunes
-	checked  time.Time     // when the age of events was last looked at
-	moved    time.Time     // when the clock was found to be far ahead
 
 	mu      sync.Mutex
 	changed chan struct{} // closed and replaced after every write

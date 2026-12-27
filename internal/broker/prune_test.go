@@ -1,9 +1,11 @@
 package broker_test
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -41,11 +43,12 @@ func readLog(t *testing.T, b *broker.Broker, after int64) broker.Page {
 	return p
 }
 
-func count(p broker.Page, kind broker.EventType) int {
+// count counts the events of a type, or with a reason.
+func count(p broker.Page, what broker.EventType) int {
 	n := 0
 
 	for _, e := range p.Events {
-		if e.Type == kind {
+		if e.Type == what || e.Reason == string(what) {
 			n++
 		}
 	}
@@ -331,55 +334,111 @@ func TestPruneSoon(t *testing.T) {
 	t.Error("nothing was removed for ten seconds")
 }
 
-// A clock that is wrong for a while does not cost the log, and an event from
-// the future does not stop the others from being removed.
+// A clock that is wrong for a while costs an hour of the log with each look, and
+// an event from the future does not stop the others from being removed.
 func TestPruneWithWrongClock(t *testing.T) {
 	t.Parallel()
 
 	const year = 365 * 24 * time.Hour
 
 	c := &clock{now: time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)}
-	path := filepath.Join(t.TempDir(), "db")
-	b := openShort(t, path, c, 48*time.Hour, 0)
+	b := openShort(t, filepath.Join(t.TempDir(), "db"), c, 200*time.Hour, 0)
 
-	refuse(t, b, "agent", 10, "old")
-	prune(t, b)
+	for range 100 {
+		refuse(t, b, "agent", 6, "old") // more than one batch in all
+		c.now = c.now.Add(time.Hour)
+	}
 
 	c.now = c.now.Add(year)
-	prune(t, b)
 	refuse(t, b, "agent", 600, "in the future")
 
-	// A restart does not make it forget.
-	if err := b.Close(); err != nil {
+	for range 3 {
+		prune(t, b)
+	}
+
+	left := func() (old, future int) {
+		p := readLog(t, b, 0)
+
+		return len(p.Events) - count(p, "in the future"), count(p, "in the future")
+	}
+
+	if old, future := left(); old != 97*6 || future != 600 {
+		t.Errorf("after three looks, %d old events and %d from the future are left", old, future)
+	}
+
+	// Put right, what is not old stays, and what is goes as before.
+	c.now = c.now.Add(-year)
+
+	prune(t, b)
+
+	if old, _ := left(); old != 97*6 {
+		t.Errorf("%d old events are left once the clock is right", old)
+	}
+
+	c.now = c.now.Add(150 * time.Hour)
+
+	for range 100 {
+		prune(t, b)
+	}
+
+	if old, future := left(); old != 50*6 || future != 600 {
+		t.Errorf("later, %d old events and %d from the future are left", old, future)
+	}
+}
+
+// An account whose approvals fill the log, and may not go yet, does not make
+// room at the cost of the others.
+func TestPruneOnlyTheLargest(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	c := &clock{now: time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)}
+
+	b, err := broker.Open(t.Context(), slog.New(slog.NewTextHandler(&out, nil)), filepath.Join(t.TempDir(), "db"),
+		broker.Options{Now: func() time.Time { return c.now }, MaxLog: 100_000})
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	b = openShort(t, path, c, 48*time.Hour, 0)
-	c.now = c.now.Add(23 * time.Hour)
+	t.Cleanup(func() { _ = b.Close() })
 
-	prune(t, b)
-
-	if n := len(readLog(t, b, 0).Events); n != 610 {
-		t.Fatalf("%d of 610 events are left while the clock is wrong", n)
+	_, login, err := b.CreateAccount(t.Context(), "savid", account())
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	// Put right, it goes on at once.
-	c.now = c.now.Add(-year - 23*time.Hour)
+	agent := client(t, b, login, here)
 
-	prune(t, b)
-	pass(t, b, c, 49*time.Hour)
+	refuse(t, b, "other", 100, "evidence")
 
-	if n := len(readLog(t, b, 0).Events); n != 600 {
-		t.Errorf("%d events are left, want the 600 from the future", n)
+	for i := range 100 {
+		needs := push(strconv.Itoa(i))
+		needs[0].Detail = strings.Repeat("d", 60_000)
+
+		if _, err = b.AnswerApproval(t.Context(), "tool", raise(t, b, agent, needs), broker.Answer{}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	// If it was right after all, the old events go a day later.
-	c.now = c.now.Add(year)
 	prune(t, b)
-	pass(t, b, c, 72*time.Hour)
 
-	if n := len(readLog(t, b, 0).Events); n != 0 {
-		t.Errorf("%d events are left after the day is over", n)
+	if n := count(readLog(t, b, 0), "evidence"); n != 100 {
+		t.Errorf("%d of the other account's 100 events are left", n)
+	}
+
+	if text := out.String(); !strings.Contains(text, "account=agent") || !strings.Contains(text, "still_too_large=true") || strings.Contains(text, "account=other") {
+		t.Errorf("the daemon's log says:\n%s", text)
+	}
+
+	// Three hours later they may go.
+	c.now = c.now.Add(3 * time.Hour)
+	out.Reset()
+
+	prune(t, b)
+
+	if n := count(readLog(t, b, 0), "evidence"); n != 100 || strings.Contains(out.String(), "still_too_large=true") {
+		t.Errorf("later, %d of the other account's events are left, and the log says:\n%s", n, &out)
 	}
 }
 
@@ -447,8 +506,8 @@ func TestLargeNames(t *testing.T) {
 		t.Errorf("an approval of %d bytes says %q and shows %d files of the last branch", size, a.Note, len(last.Files))
 	}
 
-	if len(a.Needs) != 20 || a.Needs[0].Detail != long[0].Detail {
-		t.Error("whoever answers does not see all that is asked")
+	if size := stored(t, a.Needs); size > 50_000 || len(a.Needs) != 20 {
+		t.Errorf("whoever answers sees %d of 20 needs, in %d bytes", len(a.Needs), size)
 	}
 
 	if err = b.RevokeApproval(t.Context(), "savid", id); err != nil {
@@ -533,5 +592,61 @@ func TestPruneOldDatabase(t *testing.T) {
 
 	if p := readLog(t, b, 0); len(p.Events) != 0 || p.Pruned != 1 {
 		t.Errorf("got %+v", p)
+	}
+}
+
+// Whoever picks the names cannot use a long one, or their order, to keep a short
+// one from being seen.
+func TestLongNamesHideNothing(t *testing.T) {
+	t.Parallel()
+
+	b, _, agent, _ := setup(t)
+	needs, files := []policy.Need{}, []changes.File{{Path: "!" + strings.Repeat("<", 22_000)}}
+
+	for i := range 19 {
+		needs = append(needs, policy.Need{Action: policy.Push, Repo: repo, Ref: "main", Detail: strings.Repeat("x", 500), Digest: strconv.Itoa(i)})
+	}
+
+	for i := range 500 {
+		files = append(files, changes.File{Path: strconv.Itoa(i) + strings.Repeat("y", 900)})
+	}
+
+	needs = append(needs, policy.Need{Action: policy.Push, Repo: repo, Ref: "main", Detail: "to main", Digest: "x"})
+	files = append(files, changes.File{Path: ".github/workflows/evil.yml"})
+
+	id, err := b.Raise(t.Context(), agent, needs, func() broker.Details {
+		return broker.Details{
+			Changes: []changes.Change{{Ref: "main", Files: files}, {Ref: "x", Files: files[:1]}},
+			Request: &broker.APIRequest{Method: "PUT", Path: strings.Repeat("p", 900_000)},
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := b.Approval(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shown := a.Changes[0].Files
+	if shown[len(shown)-1].Path != ".github/workflows/evil.yml" || !strings.Contains(a.Note, fmt.Sprintf("leave out %d changed files", 502-len(shown))) {
+		t.Errorf("%d files are shown, the last is %.40s, and the note says %q", len(shown), shown[len(shown)-1].Path, a.Note)
+	}
+
+	if one := a.Changes[1].Files; len(one) != 1 || !strings.HasSuffix(one[0].Path, "<[cut]") || len(a.Request.Path) > 5000 {
+		t.Errorf("a long name alone: %d files are shown, and a path of %d bytes", len(one), len(a.Request.Path))
+	}
+
+	page := readLog(t, b, 0)
+
+	e := page.Events[len(page.Events)-1]
+	if e.Type != broker.ApprovalRequested || e.NeedsOmitted == 0 || e.Needs[len(e.Needs)-1].Detail != "to main" {
+		t.Errorf("the event leaves out %d needs and ends with %+v", e.NeedsOmitted, e.Needs[len(e.Needs)-1])
+	}
+
+	needs[0].Ref = strings.Repeat("r", 60_000)
+	if _, err = b.Raise(t.Context(), agent, needs, func() broker.Details { return broker.Details{} }); !errors.As(err, &broker.RefusedError{}) {
+		t.Errorf("a branch with a name of 60 KB: %v", err)
 	}
 }

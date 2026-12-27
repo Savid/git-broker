@@ -211,6 +211,13 @@ func (b *Broker) Raise(ctx context.Context, c Client, needs []policy.Need, detai
 	needs = slices.Clone(needs)
 	for i := range needs {
 		needs[i].Public = false // not saved, so it must not tell questions apart
+		needs[i].Detail = cut(needs[i].Detail, maxField)
+
+		// The branch says what the answer covers, so it is never cut. No real
+		// one is as long.
+		if len(needs[i].Ref) > maxField {
+			return "", RefusedError{"the name of the branch is too long"}
+		}
 	}
 
 	id, err := asked(ctx, b.read, c, needs, b.opt.Now())
@@ -223,7 +230,7 @@ func (b *Broker) Raise(ctx context.Context, c Client, needs []policy.Need, detai
 		d.Changes = []changes.Change{}
 	}
 
-	d = d.limitFiles()
+	d = d.shorten()
 
 	err = b.write(ctx, func(ctx context.Context, t *tx) error {
 		// Its session may have ended while the details were read.
