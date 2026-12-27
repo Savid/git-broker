@@ -257,6 +257,8 @@ func TestGit(t *testing.T) {
 	const (
 		none = "0000000000000000000000000000000000000000"
 		one  = "1111111111111111111111111111111111111111"
+
+		create = none + " " + one + " refs/heads/agent"
 	)
 
 	receive := "/savid/a.git/git-receive-pack"
@@ -273,7 +275,7 @@ func TestGit(t *testing.T) {
 		"push, login test":      {"POST", receive, "0000", []string{"push a", "read a"}},
 		"push":                  {"POST", receive, line(none+" "+one+" refs/heads/agent/x\x00 report-status side-band-64k") + "0000PACK", []string{"push a agent/x", "read a"}},
 		"push, newline":         {"POST", receive, line(none+" "+one+" refs/heads/main\n") + "0000PACK", []string{"push a main", "read a"}},
-		"two branches":          {"POST", receive, line(none+" "+one+" refs/heads/x\x00x") + line(one+" "+none+" refs/heads/main") + "0000", []string{"push a main", "push a x", "read a"}},
+		"two branches":          {"POST", receive, line(none+" "+one+" refs/heads/x\x00quiet") + line(one+" "+none+" refs/heads/main") + "0000", []string{"push a main", "push a x", "read a"}},
 		"tag":                   {"POST", receive, line(none+" "+one+" refs/tags/v1") + "0000", []string{"read a", "release a"}},
 		"shallow":               {"POST", receive, line("shallow "+one) + line(none+" "+one+" refs/heads/x") + "0000", []string{"push a x", "read a"}},
 		"dumb protocol":         {"GET", "/savid/a/info/refs", "", nil},
@@ -285,6 +287,25 @@ func TestGit(t *testing.T) {
 		"pull request ref":      {"POST", receive, line(none+" "+one+" refs/pull/1/head") + "0000", nil},
 		"odd branch":            {"POST", receive, line(none+" "+one+" refs/heads/a*") + "0000", nil},
 		"hidden second command": {"POST", receive, line(none+" "+one+" refs/heads/agent/x "+none+" "+one+" refs/heads/main") + "0000", nil},
+		"push options":          {"POST", receive, line(create+"/x\x00 report-status push-options") + "0000" + line("ci.skip") + "0000PACK", nil},
+		"push options, none":    {"POST", receive, line(create+"/x\x00push-options") + "00000000PACK", nil},
+		"push options, a value": {"POST", receive, line(create+"/x\x00push-options=1") + "0000" + line("ci.skip") + "0000PACK", nil},
+		"push options, later":   {"POST", receive, line(create+"/x\x00report-status") + line(create+"/y\x00push-options") + "0000" + line("ci.skip") + "0000PACK", nil},
+		"push options, hidden":  {"POST", receive, line(create+"/x\x00quiet\x00push-options") + "0000" + line("ci.skip") + "0000PACK", nil},
+		"push options, unsaid":  {"POST", receive, line(create+"/x\x00report-status") + "0000" + line("ci.skip") + "0000PACK", nil},
+		"every capability":      {"POST", receive, line(create+"/x\x00 report-status report-status-v2 side-band-64k quiet atomic object-format=sha1 agent=git/2.56.1-Linux session-id=a-b.1\n") + "0000PACK", []string{"push a agent/x", "read a"}},
+		"other clients'":        {"POST", receive, line(create+"/x\x00report-status ofs-delta delete-refs") + "0000PACK", []string{"push a agent/x", "read a"}},
+		"a word in a value":     {"POST", receive, line(create+"/x\x00agent=push-options") + "0000PACK", []string{"push a agent/x", "read a"}},
+		"unknown capability":    {"POST", receive, line(create+"/x\x00report-status brand-new") + "0000PACK", nil},
+		"capabilities, tab":     {"POST", receive, line(create+"/x\x00report-status\tquiet") + "0000PACK", nil},
+		"newline in a branch":   {"POST", receive, line(create+"/x\n\x00report-status") + "0000PACK", nil},
+		"shallow announces":     {"POST", receive, line("shallow "+one+"\x00report-status") + line(create+"/x") + "0000PACK", nil},
+		"a second push":         {"POST", receive, line(create+"/x") + "0000" + line(create+"/y") + "0000PACK", nil},
+		"a push after a test":   {"POST", receive, "0000" + line(create+"/y") + "0000PACK", nil},
+		"commits for nothing":   {"POST", receive, "0000PACK", nil},
+		"two flushes":           {"POST", receive, line(create+"/x") + "00000000PACK", nil},
+		"cut before commits":    {"POST", receive, line(create+"/x") + "0000PA", nil},
+		"delete":                {"POST", receive, line(one+" "+none+" refs/heads/x\x00report-status") + "0000", []string{"push a x", "read a"}},
 		"push certificate":      {"POST", receive, line("push-cert\x00x") + "0000", nil},
 		"broken off":            {"POST", receive, line(none + " " + one + " refs/heads/x"), nil},
 		"bad length":            {"POST", receive, "zzzz", nil},
@@ -300,11 +321,46 @@ func TestGit(t *testing.T) {
 		}
 	}
 
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, receive, strings.NewReader("0000"))
-	r.Header.Set("Content-Encoding", "gzip")
+	// The second one counts too, because both are passed on.
+	for _, encodings := range [][]string{{"gzip"}, {"", "gzip"}, {"identity", "gzip"}} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, receive, strings.NewReader("0000"))
+		r.Header["Content-Encoding"] = encodings
 
-	if _, err := c.ReadGit(r); err == nil {
-		t.Error("a compressed push was read")
+		if _, err := c.ReadGit(r); err == nil {
+			t.Errorf("a push in %q was read", encodings)
+		}
+	}
+}
+
+// GitHub must not be told that a body is in a form it was not read in.
+func TestRESTBodyIsPlainJSON(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newClient(t)
+
+	for _, tc := range []struct {
+		name   string
+		values []string
+		ok     bool
+	}{
+		{"Content-Type", nil, true},
+		{"Content-Type", []string{"application/json; charset=utf-8"}, true},
+		{"Content-Type", []string{"application/x-www-form-urlencoded"}, false},
+		{"Content-Type", []string{"application/json", "application/x-www-form-urlencoded"}, false},
+		{"Content-Type", []string{"", "application/x-www-form-urlencoded"}, false},
+		{"Content-Type", []string{"application/json; charset=utf-16"}, false},
+		{"Content-Type", []string{"application/json; boundary=x"}, false},
+		{"Content-Type", []string{"application/json, application/x-www-form-urlencoded"}, false},
+		{"Content-Type", []string{"application/x-www-form-urlencoded/"}, false},
+		{"Content-Encoding", []string{"gzip"}, false},
+		{"Content-Encoding", []string{"", "gzip"}, false},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/repos/savid/a/issues", strings.NewReader(`{"title":"x"}`))
+		r.Header[tc.name] = tc.values
+
+		if _, err := c.ReadREST(r, everything); (err == nil) != tc.ok {
+			t.Errorf("%s %q: %v", tc.name, tc.values, err)
+		}
 	}
 }
 

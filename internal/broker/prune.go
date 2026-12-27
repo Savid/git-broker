@@ -30,16 +30,6 @@ const (
 	pruneSpan = time.Hour
 )
 
-// pruningSchema is what pruning adds to schema.sql. A build that does not know
-// it can still use the database, so the schema's version stays as it is.
-const pruningSchema = `
-CREATE TABLE IF NOT EXISTS pruning (
-	one     INTEGER PRIMARY KEY CHECK (one = 1),
-	through INTEGER NOT NULL -- the newest event that was removed
-) STRICT;
-INSERT OR IGNORE INTO pruning (one, through) VALUES (1, 0);
-CREATE INDEX IF NOT EXISTS events_by_time ON events (at);`
-
 // logSizes is about how many bytes of the log are each account's. Events that
 // belong to no account count as one more.
 type logSizes struct {

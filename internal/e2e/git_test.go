@@ -66,3 +66,68 @@ func TestRefusedPushes(t *testing.T) {
 	c.ok("git clone -q https://github.com/savid/open")
 	c.refused("cd open && git commit -q --allow-empty -m x && git push origin HEAD:agent/x", "it may not push")
 }
+
+// What a push option does is up to the server, so none is passed on, not even
+// to a branch the account may push to.
+func TestPushOptionsAreRefused(t *testing.T) {
+	t.Parallel()
+
+	l := newLab(t, options{})
+	savid := l.admin()
+	c := l.container(agentIP, savid.account("container", "12h", grants()))
+	c.clone()
+
+	const reason = "push options are not passed on"
+
+	c.refused("cd a && git push -o repo.private=false origin HEAD:agent/one", reason)
+	c.refused("cd a && git -c push.pushOption=ci.skip push origin HEAD:agent/one", reason)
+
+	// Refused at once: nobody is asked about it.
+	c.refused("cd a && git push -o ci.skip origin HEAD:main", reason)
+
+	for _, r := range l.github.Requests() {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/git-receive-pack") {
+			t.Errorf("%s reached GitHub", r.Path)
+		}
+	}
+
+	if got := savid.events("request.refused"); len(got) != 3 || !strings.Contains(got[0].Reason, reason) {
+		t.Errorf("the log says %+v", got)
+	}
+
+	c.ok("cd a && git push origin HEAD:agent/one")
+}
+
+// What git sends differs with how it pushes.
+func TestOrdinaryPushes(t *testing.T) {
+	t.Parallel()
+
+	l := newLab(t, options{})
+	savid := l.admin()
+	c := l.container(agentIP, savid.account("container", "12h", grants()))
+	c.clone()
+	c.ok("git clone -q --depth 1 https://github.com/savid/a shallow && cd shallow && git commit -q --allow-empty -m shallow")
+	c.ok("cd a && head -c 3000000 /dev/urandom > big && git add big && git commit -q -m big")
+
+	for _, script := range []string{
+		"cd a && git push origin HEAD:agent/chunked", // after an empty push that tests the login
+		"cd a && git -c http.postBuffer=50000000 push origin HEAD:agent/whole",
+		"cd a && git push --atomic origin HEAD:agent/one HEAD:agent/two",
+		"cd a && git push origin :agent/one",
+		"cd a && git push origin :agent/two HEAD:agent/three",
+		"cd a && git push -q origin HEAD:agent/quiet",
+		"cd a && git -c protocol.version=0 push origin HEAD:agent/v0",
+		"cd a && git -c protocol.version=1 push origin HEAD:agent/v1",
+		"cd shallow && git push origin HEAD:agent/shallow",
+	} {
+		c.ok(script)
+	}
+
+	for branch, there := range map[string]bool{
+		"chunked": true, "whole": true, "one": false, "two": false, "three": true, "quiet": true, "v0": true, "v1": true, "shallow": true,
+	} {
+		if (l.github.Head("savid/a", "agent/"+branch) != "") != there {
+			t.Errorf("agent/%s is there: %v", branch, !there)
+		}
+	}
+}

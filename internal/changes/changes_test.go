@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func newReader(t *testing.T) (*changes.Reader, string) {
 	t.Helper()
 
 	dir := t.TempDir()
-	r := changes.NewReader(t.Context(), slog.New(slog.DiscardHandler), dir, 0)
+	r := changes.NewReader(t.Context(), slog.New(slog.DiscardHandler), dir, 0, nil)
 	t.Cleanup(r.Close)
 
 	return r, dir
@@ -176,12 +177,42 @@ func TestDeadConnection(t *testing.T) {
 	}
 
 	for range 2 {
-		if took, err := read("a", 500*time.Millisecond); err == nil || took > 5*time.Second {
+		if took, err := read("a", 500*time.Millisecond); err == nil || took > 5*time.Second || changes.Reason(err) != "the first copy of the repo is still being fetched" {
 			t.Errorf("a dead connection: %v after %s", err, took)
 		}
 	}
 
 	if took, err := read("b", 20*time.Second); err != nil {
 		t.Errorf("another repo meanwhile: %v after %s", err, took)
+	}
+}
+
+// Whoever approves learns why there is no diff, and nothing that the client or
+// git wrote.
+func TestReasons(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(github(t))
+	t.Cleanup(srv.Close)
+
+	r, _ := newReader(t)
+	id, pack := commit(t, map[string][]byte{"f": []byte("x\n")})
+	one := []changes.Update{{Old: none, New: id, Ref: "refs/heads/x"}}
+
+	for want, tc := range map[string]struct {
+		url, token string
+		updates    []changes.Update
+		pack       []byte
+	}{
+		"more than 20 branches and tags change": {srv.URL + "/savid/a", "real", slices.Repeat(one, 21), pack},
+		"the repo could not be fetched":         {srv.URL + "/savid/a", "wrong", one, pack},
+		"what was pushed could not be unpacked": {srv.URL + "/savid/a", "real", one, []byte("PACK, not really")},
+		"the commits could not be compared":     {srv.URL + "/savid/a", "real", []changes.Update{{Old: none, New: strings.Repeat("1", 40), Ref: "refs/heads/x"}}, pack},
+		"":                                      {srv.URL + "/savid/a", "real", one, pack},
+	} {
+		_, _, _, err := r.Read(t.Context(), "a", tc.url, tc.token, tc.updates, bytes.NewReader(tc.pack))
+		if got := changes.Reason(err); got != want || (err == nil) != (want == "") {
+			t.Errorf("reason %q for %v, want %q", got, err, want)
+		}
 	}
 }

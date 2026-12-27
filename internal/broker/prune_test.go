@@ -99,7 +99,6 @@ func TestPruneByAge(t *testing.T) {
 	}
 
 	agent := client(t, b, login, here)
-	read := []policy.Need{{Action: policy.Read, Repo: repo}}
 
 	for _, l := range []broker.Limit{
 		{On: policy.Target{Kind: policy.OnEveryone}, Only: policy.Scope{Repos: []string{repo}}, By: "savid"},
@@ -575,7 +574,7 @@ func TestPruneOldDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err = db.ExecContext(t.Context(), "DROP TABLE pruning; DROP INDEX events_by_time"); err != nil {
+	if _, err = db.ExecContext(t.Context(), "DROP TABLE pruning; DROP INDEX events_by_time; PRAGMA user_version = 2"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -592,6 +591,58 @@ func TestPruneOldDatabase(t *testing.T) {
 
 	if p := readLog(t, b, 0); len(p.Events) != 0 || p.Pruned != 1 {
 		t.Errorf("got %+v", p)
+	}
+}
+
+// The machines of an account count as one. What explains the session or the limit
+// of each stays, also of one that was stopped before it had a session.
+func TestPruneSeveralMachines(t *testing.T) {
+	t.Parallel()
+
+	const size = 200_000
+
+	c := &clock{now: time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)}
+	b := openShort(t, filepath.Join(t.TempDir(), "db"), c, 0, size)
+
+	a := account()
+	a.Machines = 3
+
+	_, login, err := b.CreateAccount(t.Context(), "savid", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	machines := []broker.Client{client(t, b, login, here), client(t, b, login, "10.0.0.3")}
+
+	for _, id := range []string{machines[1].Session, "agent@10.0.0.4"} {
+		if _, err = b.SetLimit(t.Context(), broker.Limit{On: policy.Target{Kind: policy.OnSession, ID: id}, Only: policy.Scope{Can: []policy.Action{policy.Read}}, By: "savid"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	refuse(t, b, "other", 300, "evidence") // more than either machine alone
+
+	for range 250 {
+		for _, m := range machines {
+			if err = b.NoteRefusal(t.Context(), m, nil, strings.Repeat("x", 100)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	prune(t, b)
+
+	p := readLog(t, b, 0)
+	if n := count(p, "evidence"); n != 300 {
+		t.Errorf("%d of the other account's 300 events are left", n)
+	}
+
+	if n := count(p, broker.RequestRefused) - 300; n < 50 || n > 450 {
+		t.Errorf("%d of the account's 500 requests are left", n)
+	}
+
+	if count(p, broker.SessionOpened) != 2 || count(p, broker.LimitSet) != 2 || count(p, broker.TokenIssued) != 0 {
+		t.Errorf("what is left starts with %+v", p.Events[:5])
 	}
 }
 

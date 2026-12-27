@@ -33,7 +33,24 @@ import (
 //go:embed schema.sql
 var schema string
 
-const schemaVersion = 1
+const schemaVersion = 3
+
+// several brings a database of version 1 up to date: an account can be used
+// from several machines.
+const several = `
+ALTER TABLE accounts ADD COLUMN machines INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE sessions ADD COLUMN held_until INTEGER NOT NULL DEFAULT 0;
+`
+
+// pruning does so for version 2: old events are removed.
+const pruning = `
+CREATE TABLE pruning (
+	one     INTEGER PRIMARY KEY CHECK (one = 1),
+	through INTEGER NOT NULL
+) STRICT;
+INSERT INTO pruning (one, through) VALUES (1, 0);
+CREATE INDEX events_by_time ON events (at);
+`
 
 // The errors callers turn into HTTP answers.
 var (
@@ -135,18 +152,24 @@ func (b *Broker) migrate(ctx context.Context) error {
 			return err
 		}
 
+		var change string
+
 		switch version {
 		case schemaVersion:
-			_, err := t.ExecContext(ctx, pruningSchema)
-
-			return err
+			return nil
 		case 0:
-			_, err := t.ExecContext(ctx, schema+pruningSchema+"\nPRAGMA user_version = "+strconv.Itoa(schemaVersion)+";")
-
-			return err
+			change = schema
+		case 1:
+			change = several + pruning
+		case 2:
+			change = pruning
+		default:
+			return fmt.Errorf("database has version %d, this build knows %d", version, schemaVersion)
 		}
 
-		return fmt.Errorf("database has version %d, this build knows %d", version, schemaVersion)
+		_, err := t.ExecContext(ctx, change+"\nPRAGMA user_version = "+strconv.Itoa(schemaVersion)+";")
+
+		return err
 	})
 }
 

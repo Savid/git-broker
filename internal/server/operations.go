@@ -13,6 +13,7 @@ import (
 
 	"github.com/savid/git-broker/api/rest"
 	"github.com/savid/git-broker/internal/broker"
+	"github.com/savid/git-broker/internal/visible"
 	"github.com/savid/git-broker/pkg/policy"
 )
 
@@ -46,6 +47,41 @@ func convert[T any](from any) (*T, error) {
 	return into, nil
 }
 
+// present is convert for what others wrote: approvals, the log, limits and
+// sessions. Nothing in it can hide from whoever reads it on a terminal. What
+// is stored, compared and passed on stays as it came.
+func present[T any](from any) (*T, error) {
+	raw, err := convert[any](from)
+	if err != nil {
+		return nil, err
+	}
+
+	return convert[T](readable("", *raw))
+}
+
+// readable returns v with every string in it made visible. name is the field
+// that holds v.
+func readable(name string, v any) any {
+	switch v := v.(type) {
+	case string:
+		if name == "body" { // a commit message has more than one line
+			return visible.Text(v)
+		}
+
+		return visible.Line(v)
+	case []any:
+		for i := range v {
+			v[i] = readable(name, v[i])
+		}
+	case map[string]any:
+		for key := range v {
+			v[key] = readable(key, v[key])
+		}
+	}
+
+	return v
+}
+
 func (a *operations) GetHealth(context.Context) (*rest.Health, error) {
 	return &rest.Health{Status: rest.HealthStatusOk, Version: a.Version, At: a.Now().UTC()}, nil
 }
@@ -56,7 +92,7 @@ func (a *operations) ListApprovals(ctx context.Context, params rest.ListApproval
 		return nil, err
 	}
 
-	return convert[rest.ListApprovalsOK](map[string]any{"approvals": list})
+	return present[rest.ListApprovalsOK](map[string]any{"approvals": list})
 }
 
 func (a *operations) GetApproval(ctx context.Context, params rest.GetApprovalParams) (*rest.Approval, error) {
@@ -65,9 +101,9 @@ func (a *operations) GetApproval(ctx context.Context, params rest.GetApprovalPar
 		return nil, err
 	}
 
-	out, err := convert[rest.Approval](found)
+	out, err := present[rest.Approval](found)
 	if err == nil && found.Diff != "" {
-		out.Diff = rest.NewOptString(found.Diff)
+		out.Diff = rest.NewOptString(visible.Text(found.Diff))
 	}
 
 	return out, err
@@ -84,7 +120,7 @@ func (a *operations) AnswerApproval(ctx context.Context, req *rest.Answer, param
 		return nil, err
 	}
 
-	return convert[rest.Approval](answered)
+	return present[rest.Approval](answered)
 }
 
 func (a *operations) RevokeApproval(ctx context.Context, params rest.RevokeApprovalParams) error {
@@ -140,7 +176,7 @@ func (a *operations) GetAccount(ctx context.Context, params rest.GetAccountParam
 }
 
 func (a *operations) CreateAccount(ctx context.Context, req *rest.NewAccount) (*rest.CreatedAccount, error) {
-	account, err := settings(req.Name, req.Session, req.Grants)
+	account, err := settings(req.Name, req.Session, req.Machines, req.Grants)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +200,7 @@ func (a *operations) CreateAccount(ctx context.Context, req *rest.NewAccount) (*
 }
 
 func (a *operations) UpdateAccount(ctx context.Context, req *rest.AccountSettings, params rest.UpdateAccountParams) (*rest.Account, error) {
-	account, err := settings(params.Name, req.Session, req.Grants)
+	account, err := settings(params.Name, req.Session, req.Machines, req.Grants)
 	if err != nil {
 		return nil, err
 	}
@@ -176,8 +212,8 @@ func (a *operations) UpdateAccount(ctx context.Context, req *rest.AccountSetting
 	return a.account(account)
 }
 
-func settings(name string, session rest.Duration, grants []rest.Grant) (broker.Account, error) {
-	account := broker.Account{Name: name}
+func settings(name string, session rest.SessionLength, machines rest.OptMachines, grants []rest.Grant) (broker.Account, error) {
+	account := broker.Account{Name: name, Machines: int(machines.Or(1))}
 
 	var err error
 	if account.Session, err = time.ParseDuration(string(session)); err != nil {
@@ -217,7 +253,7 @@ func (a *operations) RevokeAccount(ctx context.Context, req rest.OptReason, para
 		return nil, err
 	}
 
-	return convert[rest.Limit](limit)
+	return present[rest.Limit](limit)
 }
 
 func (a *operations) ListSessions(ctx context.Context) (*rest.ListSessionsOK, error) {
@@ -226,7 +262,7 @@ func (a *operations) ListSessions(ctx context.Context) (*rest.ListSessionsOK, er
 		return nil, err
 	}
 
-	return convert[rest.ListSessionsOK](map[string]any{"sessions": list})
+	return present[rest.ListSessionsOK](map[string]any{"sessions": list})
 }
 
 func (a *operations) RevokeSession(ctx context.Context, req rest.OptReason, params rest.RevokeSessionParams) (*rest.Limit, error) {
@@ -235,7 +271,7 @@ func (a *operations) RevokeSession(ctx context.Context, req rest.OptReason, para
 		return nil, err
 	}
 
-	return convert[rest.Limit](limit)
+	return present[rest.Limit](limit)
 }
 
 func (a *operations) RevokeToken(ctx context.Context, params rest.RevokeTokenParams) error {
@@ -248,7 +284,7 @@ func (a *operations) ListLimits(ctx context.Context) (*rest.ListLimitsOK, error)
 		return nil, err
 	}
 
-	return convert[rest.ListLimitsOK](map[string]any{"limits": list})
+	return present[rest.ListLimitsOK](map[string]any{"limits": list})
 }
 
 func (a *operations) SetLimit(ctx context.Context, req *rest.NewLimit) (*rest.Limit, error) {
@@ -272,7 +308,7 @@ func (a *operations) SetLimit(ctx context.Context, req *rest.NewLimit) (*rest.Li
 		return nil, err
 	}
 
-	return convert[rest.Limit](set)
+	return present[rest.Limit](set)
 }
 
 func (a *operations) LiftLimit(ctx context.Context, params rest.LiftLimitParams) error {

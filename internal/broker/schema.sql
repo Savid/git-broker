@@ -13,16 +13,18 @@ CREATE TABLE accounts (
 	name       TEXT PRIMARY KEY,
 	hash       TEXT NOT NULL UNIQUE,
 	session_ms INTEGER NOT NULL,
+	machines   INTEGER NOT NULL DEFAULT 1, -- how many can use it at once
 	grants     TEXT NOT NULL, -- JSON list
 	created_at INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE sessions (
-	id        TEXT PRIMARY KEY,
-	account   TEXT NOT NULL REFERENCES accounts (name) ON DELETE CASCADE,
-	opened_at INTEGER NOT NULL,
-	until     INTEGER NOT NULL,
-	state     TEXT NOT NULL CHECK (state IN ('open', 'expired', 'revoked'))
+	id         TEXT PRIMARY KEY,
+	account    TEXT NOT NULL REFERENCES accounts (name) ON DELETE CASCADE,
+	opened_at  INTEGER NOT NULL,
+	until      INTEGER NOT NULL,
+	state      TEXT NOT NULL CHECK (state IN ('open', 'expired', 'revoked')),
+	held_until INTEGER NOT NULL DEFAULT 0 -- how long its machine counts as one of the account's
 ) STRICT;
 
 CREATE TABLE tokens (
@@ -79,3 +81,12 @@ CREATE TABLE events (
 
 CREATE INDEX events_by_account ON events (account, id);
 CREATE INDEX events_by_type ON events (type, id);
+CREATE INDEX events_by_time ON events (at);
+
+-- How far the log has been pruned, in one row.
+CREATE TABLE pruning (
+	one     INTEGER PRIMARY KEY CHECK (one = 1),
+	through INTEGER NOT NULL -- the newest event that was removed
+) STRICT;
+
+INSERT INTO pruning (one, through) VALUES (1, 0);

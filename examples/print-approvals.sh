@@ -24,8 +24,7 @@ while true; do
 			'') # the event is whole, so it counts as seen once it is printed
 				[ -n "$data" ] && printf '%s\n' "$data" |
 					jq -r 'if .type == "stream.missed" then "Some requests may be missing: \(.reason)" else empty end,
-						(select(.type == "approval.requested") | "\(.approval)  \(.account) wants to \(.needs | map("\(.action) \(.detail // .ref // "") in \(.repo // "its session")") | join(" and "))" +
-							if .needsOmitted then " and \(.needsOmitted) more: look at the approval" else "" end)' &&
+						(select(.type == "approval.requested") | "\(.approval)  \(.session) wants to \(.needs | map("\(.action) \(.detail // .ref // "") in \(.repo // "its session")") | join(" and "))\(if .needsOmitted then " and \(.needsOmitted) more: look at the approval" else "" end)\(if .reason then ", \(.reason)" else "" end)")' &&
 					echo "$id" > "$seen"
 				data=
 				;;

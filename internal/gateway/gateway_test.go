@@ -41,11 +41,12 @@ func TestForwardNeedsADecision(t *testing.T) {
 
 	t.Cleanup(func() { _ = b.Close() })
 
-	g := New(log, Config{Broker: b, GitHub: github.New(github.Config{Server: "github.com", Web: api, API: api, Uploads: api, Tokens: tokens})})
+	gh := github.New(github.Config{Server: "github.com", Web: api, API: api, Uploads: api, Tokens: tokens})
+	g := New(log, Config{Broker: b, GitHub: gh})
 
 	for range 50 {
 		w := httptest.NewRecorder()
-		x := &exchange{Gateway: g, w: w, r: httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/repos/savid/a/git/refs/heads/main", http.NoBody)}
+		x := &exchange{Gateway: g, server: gh, w: w, r: httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/repos/savid/a/git/refs/heads/main", http.NoBody)}
 		x.call = &github.Call{Needs: []policy.Need{{Action: policy.Push, Repo: "github.com/savid/a"}}}
 		x.forward(broker.Ticket{})
 

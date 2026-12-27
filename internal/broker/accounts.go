@@ -8,13 +8,20 @@ import (
 	"github.com/savid/git-broker/pkg/policy"
 )
 
-const maxSession = 24 * time.Hour
+const (
+	maxSession = 30 * 24 * time.Hour
+	// maxMachines is how many machines one account can have.
+	maxMachines = 100
+)
 
 // Account is one service account.
 type Account struct {
 	Name string `json:"name"`
 	// Session is how long a session lasts before someone has to extend it.
-	Session   time.Duration  `json:"-"`
+	Session time.Duration `json:"-"`
+	// Machines is how many can use the account at once. With one, it moves to
+	// whichever used the login last. With more, each has a session of its own.
+	Machines  int            `json:"machines"`
 	Grants    []policy.Grant `json:"grants"`
 	CreatedAt time.Time      `json:"createdAt"`
 }
@@ -25,7 +32,11 @@ func (a Account) validate() error {
 	}
 
 	if a.Session <= 0 || a.Session > maxSession {
-		return fmt.Errorf("%w: a session lasts up to %s", ErrInvalid, maxSession)
+		return fmt.Errorf("%w: a session lasts up to 30 days (720h)", ErrInvalid)
+	}
+
+	if a.Machines < 1 || a.Machines > maxMachines {
+		return fmt.Errorf("%w: an account has 1 to %d machines", ErrInvalid, maxMachines)
 	}
 
 	for i, g := range a.Grants {
@@ -43,7 +54,7 @@ func (a Account) validate() error {
 
 // Accounts lists the accounts by name.
 func (b *Broker) Accounts(ctx context.Context) ([]Account, error) {
-	rows, err := b.read.QueryContext(ctx, "SELECT name, session_ms, grants, created_at FROM accounts ORDER BY name")
+	rows, err := b.read.QueryContext(ctx, "SELECT name, session_ms, machines, grants, created_at FROM accounts ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +80,7 @@ func (b *Broker) Account(ctx context.Context, name string) (Account, error) {
 }
 
 func readAccount(ctx context.Context, q querier, name string) (Account, error) {
-	a, err := scanAccount(q.QueryRowContext(ctx, "SELECT name, session_ms, grants, created_at FROM accounts WHERE name = ?", name))
+	a, err := scanAccount(q.QueryRowContext(ctx, "SELECT name, session_ms, machines, grants, created_at FROM accounts WHERE name = ?", name))
 
 	return a, notFound(err, "account "+name)
 }
@@ -84,7 +95,7 @@ func scanAccount(row scanner) (Account, error) {
 		scanErr, err error
 	)
 
-	if scanErr = row.Scan(&a.Name, &session, &grants, &at); scanErr != nil {
+	if scanErr = row.Scan(&a.Name, &session, &a.Machines, &grants, &at); scanErr != nil {
 		return a, scanErr
 	}
 
@@ -109,12 +120,12 @@ func (b *Broker) CreateAccount(ctx context.Context, by string, a Account) (Accou
 
 		a.CreatedAt = fromMillis(t.now.UnixMilli())
 
-		if _, err := t.ExecContext(ctx, "INSERT INTO accounts (name, hash, session_ms, grants, created_at) VALUES (?, ?, ?, ?, ?)",
-			a.Name, hash, a.Session.Milliseconds(), grantsJSON(a.Grants), t.now.UnixMilli()); err != nil {
+		if _, err := t.ExecContext(ctx, "INSERT INTO accounts (name, hash, session_ms, machines, grants, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+			a.Name, hash, a.Session.Milliseconds(), a.Machines, grantsJSON(a.Grants), t.now.UnixMilli()); err != nil {
 			return err
 		}
 
-		_, err := t.event(ctx, Event{Type: AccountCreated, Account: a.Name, By: by, Grants: a.Grants})
+		_, err := t.event(ctx, Event{Type: AccountCreated, Account: a.Name, By: by, Grants: a.Grants, Reason: a.settings()})
 
 		return err
 	})
@@ -122,8 +133,18 @@ func (b *Broker) CreateAccount(ctx context.Context, by string, a Account) (Accou
 	return a, secret, err
 }
 
-// UpdateAccount replaces an account's grants and session length. It applies to
-// the next request, and to requests that are running.
+// settings says in the log what an account has besides its grants.
+func (a Account) settings() string {
+	text := "sessions last " + a.Session.String()
+	if a.Machines > 1 {
+		text += fmt.Sprintf(", on up to %d machines", a.Machines)
+	}
+
+	return text
+}
+
+// UpdateAccount replaces an account's settings. It applies to the next
+// request, and to requests that are running.
 func (b *Broker) UpdateAccount(ctx context.Context, by string, a Account) (Account, error) {
 	if err := a.validate(); err != nil {
 		return a, err
@@ -137,8 +158,12 @@ func (b *Broker) UpdateAccount(ctx context.Context, by string, a Account) (Accou
 
 		a.CreatedAt = old.CreatedAt
 
-		if _, err = t.ExecContext(ctx, "UPDATE accounts SET session_ms = ?, grants = ? WHERE name = ?",
-			a.Session.Milliseconds(), grantsJSON(a.Grants), a.Name); err != nil {
+		if err = t.changeMachines(ctx, by, old, a); err != nil {
+			return err
+		}
+
+		if _, err = t.ExecContext(ctx, "UPDATE accounts SET session_ms = ?, machines = ?, grants = ? WHERE name = ?",
+			a.Session.Milliseconds(), a.Machines, grantsJSON(a.Grants), a.Name); err != nil {
 			return err
 		}
 
@@ -148,12 +173,42 @@ func (b *Broker) UpdateAccount(ctx context.Context, by string, a Account) (Accou
 			return err
 		}
 
-		_, err = t.event(ctx, Event{Type: AccountChanged, Account: a.Name, By: by, Grants: a.Grants})
+		_, err = t.event(ctx, Event{Type: AccountChanged, Account: a.Name, By: by, Grants: a.Grants, Reason: a.settings()})
 
 		return err
 	})
 
 	return a, err
+}
+
+// changeMachines ends the account's sessions if there may be fewer of them, or
+// if they get other names. Its machines then start again.
+func (t *tx) changeMachines(ctx context.Context, by string, old, a Account) error {
+	renamed := (old.Machines == 1) != (a.Machines == 1)
+	if !renamed && a.Machines >= old.Machines {
+		return nil
+	}
+
+	// Under another name, a machine would leave its session's limit behind.
+	if renamed {
+		var limited bool
+		if err := t.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM limits WHERE on_kind = 'session'
+			AND (on_id = ?1 OR substr(on_id, 1, length(?1) + 1) = ?1 || '@') AND (until = 0 OR until > ?2))`, a.Name, t.now.UnixMilli()).Scan(&limited); err != nil {
+			return err
+		}
+
+		if limited {
+			return fmt.Errorf("%w: a session of %s has a limit, which would not carry over: lift it first, or put it on the account", ErrConflict, a.Name)
+		}
+	}
+
+	if err := t.endSessions(ctx, by, "account = ?", a.Name, "the account's machines were changed"); err != nil {
+		return err
+	}
+
+	_, err := t.ExecContext(ctx, "DELETE FROM sessions WHERE account = ?", a.Name)
+
+	return err
 }
 
 func grantsJSON(grants []policy.Grant) string {
@@ -178,7 +233,12 @@ func (b *Broker) NewLogin(ctx context.Context, by, name string) (string, error) 
 			return err
 		}
 
-		if _, err := t.ExecContext(ctx, "UPDATE tokens SET revoked = 1 WHERE session IN (SELECT id FROM sessions WHERE account = ?)", name); err != nil {
+		if err := t.endAllTokens(ctx, "session IN (SELECT id FROM sessions WHERE account = ?)", name); err != nil {
+			return err
+		}
+
+		// Whoever had the old login must not keep others out.
+		if _, err := t.ExecContext(ctx, "UPDATE sessions SET held_until = 0 WHERE account = ?", name); err != nil {
 			return err
 		}
 

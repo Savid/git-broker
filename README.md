@@ -38,11 +38,12 @@ A push that has to wait. It holds for 90 seconds:
 git push origin HEAD:main
 ```
 
-Look at it and answer it, in terminal 2, where `~/.curlrc` holds your login:
+Look at it and answer it, in terminal 2, where `~/.curlrc` holds your login. A
+note, if there is one, says what the diff does not show:
 
 ```sh
 curl 'localhost:8081/api/v1/approvals?status=pending' | jq
-curl localhost:8081/api/v1/approvals/a-1 | jq -r .diff
+curl localhost:8081/api/v1/approvals/a-1 | jq -r '.note, .diff | values'
 curl localhost:8081/api/v1/approvals/a-1/answer --json '{"decision":"allow"}' | jq .status
 ```
 
@@ -88,7 +89,8 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
 1. **Make a fine-grained token** on GitHub for that one repo, with read and
    write access to Contents, Pull requests and Issues. Leave out Workflows and
    Administration. Then, in a checkout of this repo on the host, with make, git
-   and Go 1.27:
+   and the newest patch release of Go 1.27. Go 1.27.4 builds it too, but lacks
+   later security fixes; `make vuln` shows which of them matter here.
 
    ```sh
    make build && sudo install build/bin/git-brokerd /usr/local/bin/
@@ -98,7 +100,9 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
 
    Paste the token, then press Enter and Ctrl-D. Its file is named after the
    repo's owner, in lower case. Use the same command to replace it, and leave no
-   old token beside it. git-brokerd also needs git on its host.
+   old token beside it. git-brokerd also needs `git` 2.32 or
+   newer, with its https part, and `sh` in its PATH. It does not start without
+   them.
 
 2. **Get a certificate** for the name clients will use. `gh` accepts no port,
    so that name has to answer on 443. On Tailscale:
@@ -119,6 +123,10 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
    which has the commands to install it. `-sign-email` has to be an address of
    your GitHub account. To upgrade, install the new binary and restart the
    service.
+
+   If the host reaches GitHub only through a proxy, set `HTTPS_PROXY` for the
+   service. If that proxy opens TLS, its certificate has to be in the system's
+   store.
 
    If clients come from other machines on your tailnet, add
    `-tailscale-socket /run/tailscale/tailscaled.sock` to tell them apart by
@@ -163,12 +171,67 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
 **The session lasts as long as you set.** After 12 hours here, everything the
 container does waits for you to approve an `extend`, reading and signing too. A
 no holds for an hour. To undo it sooner, revoke the session and lift that limit.
+A yes gives the account's full session length again, which the approval shows as
+`extendsBy`.
+
+It can be up to `720h`, 30 days, for an agent that nobody watches. The end of a
+session is when git-broker asks you whether the account is still needed, so with
+a long one a forgotten container, or a copied login, keeps the account's
+standing access for that much longer. Approvals still end after a day at most. If
+you make it longer, the open session keeps its end. To start the new length now,
+revoke the session and lift that limit.
 
 **Keep the container's login file as safe as a password.** It works from any
 machine and gives the account's standing access, signing included. A token it
 fetched, and anything you approved, works only on the machine that asked. If the
-login is used on another machine, the first one's tokens stop, and the log says
-`token.moved`.
+login is used on another machine, the first one's tokens stop. The log says
+`token.moved` if it still had any: after an hour without use there is only a
+`token.issued` that names the other machine.
+
+**If a login may have been copied, replace it.** The old one and its tokens stop
+at once. Revoking the session is not enough: the login stays valid, and once you
+lift the limit the copy works again.
+
+```sh
+curl -K ~/.git-broker -X POST localhost:8081/api/v1/accounts/my-container/login | jq -r .login
+```
+
+## Several machines with one login
+
+For sandboxes that come and go, one account can work on several machines at once.
+Set `"machines": 10` next to its `session`. Without it an account has one, as
+above.
+
+- **Each machine has its own session**, called `ACCOUNT@MACHINE`. It runs out, is
+  extended, limited and revoked by itself, and what you approve for one machine
+  does not count on another. Limits on the account, and revoking it, still cover
+  all of them. A no counts for one machine too: another can ask you the same.
+- **An address that was used before continues its old session**, with whatever is
+  left of its time, its approvals and its limits. A new sandbox can so find the
+  last one's extra access, or a session that ran out. Give sandboxes addresses
+  that are not used again, or a Tailscale device each, and approve for minutes
+  rather than hours.
+- **One machine too many is refused**, and the log says `token.refused`. The
+  others keep their places. A machine keeps its place until an hour after its
+  last token would have ended, also if you revoked that token: up to two hours
+  after it was last used. Allow for the sandboxes that ended in that time.
+  `GET /api/v1/sessions` shows who has a place, as `heldUntil`.
+- **A copied login is harder to notice, and can shut your machines out.** There is
+  no `token.moved`, only a `session.opened` from a machine you don't know. It
+  takes free places and keeps them for as long as it goes on fetching tokens, and
+  then your own are turned away. Replacing the login frees every place and stops
+  the copy. Every new machine also starts a full session without asking. Set
+  `machines` no higher than you need, and give such an account few grants.
+- **A revoked machine stays out** until you lift the limit on its session, and
+  its place is free. You can revoke one that was turned away as well, under the
+  name in the log. A no to extending a session is less: the machine can ask again
+  after an hour, and 30 days after its session ended it starts a new one. A
+  sandbox that comes back under another address, or as another Tailscale device,
+  is another machine: to shut out whoever has the login, replace the login or
+  revoke the account.
+- All machines of an account together can have 20 requests waiting for you.
+- Lowering the number, or going from one to several or back, ends the account's
+  sessions, and its machines start again.
 
 ## Keep the approving login away from agents
 
@@ -206,6 +269,10 @@ away carries on from the last event it saw.
 [examples/print-approvals.sh](examples/print-approvals.sh) prints new requests
 as they arrive.
 
+Approvals and the log show characters that would hide or rewrite text on a
+terminal, or look like a space, as their code, such as `<U+001B>`. What is
+passed on keeps them.
+
 A reviewing agent is another tool with `events` and `approve`. Requests it
 leaves alone wait for you.
 
@@ -231,6 +298,9 @@ for. To allow every branch but `main`, use `["*", "!main"]`.
 
 - Keys, webhooks, collaborators, secrets, forks, repo settings and auto-merge
   are refused for everyone. So are large files (LFS).
+- Push options (`git push -o`) are refused, because some servers change a repo's
+  settings by them. A `push.pushOption` in the git config counts too. So is a
+  push that announces anything else that git-broker does not know.
 - Some `gh` commands read across repos and are refused: `gh pr status`,
   `gh search`, `gh repo list`, `gh ruleset list` and
   `gh pr view --json closingIssuesReferences`. Titles of linked issues are left
@@ -257,7 +327,8 @@ for. To allow every branch but `main`, use `["*", "!main"]`.
   The list is `botMention` in `internal/github/github.go`; check which bots a
   repo uses before you grant `pr` on it.
 - Containers that share an address look like one machine. A token copied from one
-  to the other works.
+  to the other works, and with one login they share a session and what you
+  approved for it, whatever `machines` says.
 - A signature is not tied to a repo, because a commit does not name one.
 - Commits in a repo's forks can be read through the repo, private forks
   included, by anyone who knows their ID. That is how GitHub stores forks.
@@ -265,7 +336,11 @@ for. To allow every branch but `main`, use `["*", "!main"]`.
   waiting push would change. The first push to a large repo can come up before
   its copy is there. Then the approval says so. A new branch or tag is compared
   with the default branch.
-- One account can run 32 requests at a time and have 3 pushes waiting. How many
+- One machine can fetch 100 tokens an hour, and what `-only` narrows one to can
+  have 4 KB. Containers that share a login by mistake push each other out with
+  every command, and use this up.
+- One account can run 32 requests at a time and have 3 pushes waiting, on all its
+  machines together. How many
   it makes over time is not limited, so it can use up GitHub's hourly allowance.
 - **A full disk stops everything**, because nothing is forwarded before it is
   logged. git-broker limits what it takes itself (see [Files](#files)), and its
@@ -298,13 +373,13 @@ everything:
 - 1 GB is about 1.7 million ordinary requests, or 270,000 made as large as
   possible. An agent can make that many within minutes. **It then erases its
   own past**, the evidence of what it did included, and no other account's while
-  it takes more than they do. If the account that takes the most has nothing left
-  that may go, such as approvals of the last two hours, the log goes over the
-  limit instead. `-max-log` never removes changes
-  to accounts and logins, limits you set or lift, or what you revoke, but it
-  does remove your answers to the agent's requests. The daemon's log warns when
-  it happens. To keep everything, follow the event stream with a tool that saves
-  it elsewhere.
+  it takes more than they do. All machines of an account count as one. If the
+  account that takes the most has nothing left that may go, such as approvals of
+  the last two hours, the log goes over the limit instead. `-max-log` never
+  removes changes to accounts and logins, limits you set or lift, or what you
+  revoke, but it does remove your answers to the agent's requests. The daemon's
+  log warns when it happens. To keep everything, follow the event stream with a
+  tool that saves it elsewhere.
 - `-max-log` counts what the log holds. The database file can take twice that,
   because of how it fills its pages.
 - At most an hour of the log goes by its age each minute, the oldest first. A
@@ -316,9 +391,22 @@ everything:
   last always stays, so one large repo can go over the limit.
 
 **To back it up**, stop git-brokerd and copy the whole directory; the database
-is more than one file. A restore brings back what you revoked since. Before you
-start it again, compare what you remember with
-`git-brokerd login list`, and once it runs, check the accounts and limits. Tools
+is more than one file.
+
+**A restore brings back what you took away since:** logins you replaced, sessions
+that are open again for up to 30 days, wider grants, and limits that are missing.
+Checking once it runs is too late, so start it with clients cut off:
+
+1. Compare the management logins with what you remember, with
+   `git-brokerd login list`, and remove the ones that should be gone.
+2. Start it with `-listen 127.0.0.1:443`. The management API works, and no other
+   machine reaches the rest.
+3. Replace the login of every account whose login you replaced since the backup,
+   or of all of them if you are not sure. Repeat what you revoked, deleted,
+   limited or narrowed.
+4. Start it with its usual `-listen`.
+
+Tools
 that follow the log have to read it again from the start, with `after=0`: new
 events get IDs that they have seen already.
 
@@ -327,7 +415,7 @@ unsigned local commits still work.
 
 ## Development
 
-Go 1.27 and golangci-lint 2.16 (`.tool-versions`). `make check` runs everything;
+Go 1.27.4 or newer and golangci-lint 2.16 (`.tool-versions`). `make check` runs everything;
 see [AGENTS.md](AGENTS.md).
 
 ## License

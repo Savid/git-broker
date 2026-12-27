@@ -67,7 +67,7 @@ func TestCopiesMakeRoom(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	dir := t.TempDir()
-	r := changes.NewReader(t.Context(), slog.New(slog.DiscardHandler), dir, 1)
+	r := changes.NewReader(t.Context(), slog.New(slog.DiscardHandler), dir, 1, nil)
 	id, pack := commit(t, map[string][]byte{"f": []byte("x\n")})
 
 	read := func(repo string) error {
@@ -141,7 +141,7 @@ func TestCopiesAtStart(t *testing.T) {
 		{2999, []string{"new", "older"}},
 		{1, []string{"new"}},
 	} {
-		r := changes.NewReader(t.Context(), slog.New(slog.DiscardHandler), dir, tc.size)
+		r := changes.NewReader(t.Context(), slog.New(slog.DiscardHandler), dir, tc.size, nil)
 		wantCopies(t, dir, tc.left...)
 		r.Close()
 	}

@@ -49,8 +49,11 @@ const (
 
 // Config is what the gateway needs.
 type Config struct {
-	Broker  *broker.Broker
-	GitHub  *github.Client
+	Broker *broker.Broker
+	// GitHub is served with its API, at the gateway's own address.
+	GitHub *github.Client
+	// Others are served for git only, each under its own name.
+	Others  []Server
 	Signer  signing.Signer
 	Machine machine.Namer
 	Changes *changes.Reader
@@ -81,13 +84,17 @@ func New(log *slog.Logger, cfg Config) *Gateway {
 
 // ServeHTTP answers one request.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	x := &exchange{Gateway: g, w: w, r: r, git: r.URL.Host != "", call: &github.Call{}}
+	x := &exchange{Gateway: g, w: w, r: r, git: r.URL.Host != "", server: g.GitHub, call: &github.Call{}}
 	x.limitBody()
 
-	// Git reaches GitHub through this as an HTTP proxy. No other host is
+	if x.git {
+		x.server = g.server(r.URL.Host)
+	}
+
+	// Git reaches a server through this as an HTTP proxy. No other host is
 	// served, and neither are tunnels.
-	if r.Method == http.MethodConnect || x.git && (r.URL.Scheme != "http" || !strings.EqualFold(r.URL.Host, g.GitHub.Server)) {
-		x.refuse(http.StatusForbidden, "only "+g.GitHub.Server+" is served here")
+	if r.Method == http.MethodConnect || x.git && (r.URL.Scheme != "http" || x.server == nil) {
+		x.refuse(http.StatusForbidden, "that host is not served here")
 
 		return
 	}
@@ -135,7 +142,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case x.git || !strings.HasPrefix(r.URL.Path, "/broker/"):
-		x.github()
+		x.relay()
 	case r.URL.Path == "/broker/v1/token" && r.Method == http.MethodGet:
 		x.describe(until)
 	case r.URL.Path == "/broker/v1/ask" && r.Method == http.MethodPost:
@@ -172,9 +179,11 @@ func credential(r *http.Request) string {
 // exchange is one request and its answer.
 type exchange struct {
 	*Gateway
-	w      http.ResponseWriter
-	r      *http.Request
-	git    bool
+	w   http.ResponseWriter
+	r   *http.Request
+	git bool
+	// server is where the request goes. For an API call it is GitHub.
+	server Server
 	client broker.Client
 	call   *github.Call
 	// telling is set once messages have been sent to a waiting push.
@@ -198,7 +207,8 @@ func (x *exchange) describe(until time.Time) {
 
 	x.answer(map[string]any{
 		"account": x.client.Account, "id": x.client.Token, "expiresAt": until,
-		"signingKey": key, "signingEmail": x.Signer.Email,
+		"signingKey": key, "signingEmail": x.Signer.Emails[x.GitHub.Name()],
+		"servers": x.served(),
 	})
 }
 
@@ -223,8 +233,8 @@ func (x *exchange) issueToken(login, name string) {
 	}
 
 	life, err := time.ParseDuration(in.For)
-	if in.For != "" && (err != nil || life <= 0) {
-		x.refuse(http.StatusBadRequest, "for is a duration such as 30m")
+	if in.For != "" && (err != nil || life < time.Minute) { // shorter ones would hardly count towards how many it can have
+		x.refuse(http.StatusBadRequest, "for is a duration such as 30m, and at least 1m")
 
 		return
 	}
@@ -262,9 +272,11 @@ func (x *exchange) askAhead() {
 			n.Repo = "" // a signature belongs to none
 		}
 
+		on := x.serverOf(n.Repo)
+
 		// Merging to any branch stands for commanding a bot, which has to be
 		// seen before it is allowed.
-		if !slices.Contains(policy.Actions, n.Action) || n.Action != policy.Sign && x.GitHub.CheckRepo(n.Repo) != nil ||
+		if !slices.Contains(policy.Actions, n.Action) || n.Action != policy.Sign && (on == nil || on.CheckRepo(n.Repo) != nil) ||
 			onBranch != (n.Action == policy.Push && n.Ref == policy.AnyBranch || policy.ValidBranch(n.Ref)) {
 			x.refuse(http.StatusBadRequest, "ask for an action on a repo, with a branch for push and merge, such as merge:main")
 
@@ -369,8 +381,8 @@ func (x *exchange) sign() {
 	_, _ = x.w.Write(signature)
 }
 
-// github reads, decides and passes on a request for GitHub.
-func (x *exchange) github() {
+// relay reads, decides and passes on a request for a server.
+func (x *exchange) relay() {
 	// First, so that a client that is stopped costs no calls to GitHub, and
 	// so that asking to extend a session says nothing about the request.
 	if !x.standing() {
@@ -384,10 +396,16 @@ func (x *exchange) github() {
 
 	switch {
 	case x.git:
-		read, again = func() (*github.Call, error) { return x.GitHub.ReadGit(x.r) }, nil
+		read, again = func() (*github.Call, error) { return x.server.ReadGit(x.r) }, nil
 	case strings.HasPrefix(x.r.URL.Path, github.UploadsPrefix+"/"):
 		again = nil
 	case x.r.URL.Path == "/graphql" && x.r.Method == http.MethodPost:
+		if err := github.PlainJSON(x.r); err != nil {
+			x.denyRead(err)
+
+			return
+		}
+
 		body, err := io.ReadAll(http.MaxBytesReader(x.w, x.r.Body, 1<<20))
 		if err != nil {
 			x.refuse(http.StatusRequestEntityTooLarge, "the request broke off, or is too large")
@@ -579,12 +597,17 @@ func (x *exchange) markPublic(ctx context.Context, needs []policy.Need) error {
 }
 
 func (x *exchange) isPublic(ctx context.Context, n policy.Need) (bool, error) {
-	token, err := x.GitHub.Token([]policy.Need{n})
+	on := x.serverOf(n.Repo)
+	if on == nil {
+		return false, errors.New("its server is not served")
+	}
+
+	token, err := on.Token([]policy.Need{n})
 	if err != nil {
 		return false, err
 	}
 
-	return x.GitHub.Public(ctx, n.Repo, token)
+	return on.Public(ctx, n.Repo, token)
 }
 
 // passed are the request headers GitHub sees. The rest stay here, above all
@@ -603,7 +626,7 @@ func (x *exchange) forward(ticket broker.Ticket) {
 		return
 	}
 
-	token, err := x.GitHub.Token(x.call.Needs)
+	token, err := x.server.Token(x.call.Needs)
 	if err != nil {
 		x.finish(ticket, http.StatusForbidden, "no token for this repo")
 		x.fail(err)
@@ -629,7 +652,7 @@ func (x *exchange) forward(ticket broker.Ticket) {
 	problem, unanswered, unsure := "", false, false
 
 	proxy := &httputil.ReverseProxy{
-		Transport:     x.GitHub.Transport,
+		Transport:     x.server,
 		FlushInterval: -1,
 		ErrorLog:      slog.NewLogLogger(x.log.Handler(), slog.LevelDebug),
 		Rewrite:       func(p *httputil.ProxyRequest) { x.rewrite(p, token) },
@@ -711,7 +734,7 @@ func (x *exchange) explain(err error) (why string, unsure bool) {
 func (x *exchange) rewrite(p *httputil.ProxyRequest, token string) {
 	up := x.GitHub.API
 	if x.git {
-		up = x.GitHub.Web
+		up = x.server.GitAddress()
 	} else if rest, ok := strings.CutPrefix(p.Out.URL.Path, github.UploadsPrefix+"/"); ok {
 		up = x.GitHub.Uploads
 		p.Out.URL.Path, p.Out.URL.RawPath = "/"+rest, ""
@@ -737,7 +760,16 @@ func (x *exchange) rewrite(p *httputil.ProxyRequest, token string) {
 		p.Out.Header.Set("Accept-Encoding", "identity")
 	}
 
+	// What was written here is sent as what it is, or GitHub could read a form
+	// in it that nobody has checked.
 	if x.call.Body != nil {
+		p.Out.Header.Del("Content-Encoding")
+		p.Out.Header.Del("Content-Type")
+
+		if len(x.call.Body) > 0 {
+			p.Out.Header.Set("Content-Type", "application/json; charset=utf-8")
+		}
+
 		p.Out.Body, p.Out.ContentLength = io.NopCloser(bytes.NewReader(x.call.Body)), int64(len(x.call.Body))
 	}
 }
@@ -784,7 +816,7 @@ func (x *exchange) returned(res *http.Response) error {
 	}
 
 	if v := res.Header.Get("Link"); v != "" {
-		repo := strings.TrimPrefix(x.call.Needs[0].Repo, x.GitHub.Server)
+		repo := strings.TrimPrefix(x.call.Needs[0].Repo, x.GitHub.Name())
 		res.Header.Set("Link", byNumber.ReplaceAllString(x.pointBack(v), "/repos"+repo+"$1"))
 	}
 
