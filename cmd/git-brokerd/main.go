@@ -230,7 +230,7 @@ func serve(ctx context.Context, log *slog.Logger, o options) error {
 	manageHTTP.OnShutdown(manage.Stop)
 
 	gatewayHTTP := httpd.New(log, "gateway", gateway.New(log, gateway.Config{
-		Broker: b, Servers: []gateway.Server{gh}, API: gh, Signer: signer, Machine: names, URL: o.url, Hold: o.hold, Temp: temp,
+		Broker: b, GitHub: gh, Signer: signer, Machine: names, URL: o.url, Hold: o.hold, Temp: temp,
 		Changes: copies,
 	}), cert)
 

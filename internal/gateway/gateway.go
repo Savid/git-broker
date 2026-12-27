@@ -50,10 +50,10 @@ const (
 // Config is what the gateway needs.
 type Config struct {
 	Broker *broker.Broker
-	// Servers are the git servers that are served, each under its own name.
-	Servers []Server
-	// API is the one of them whose API is served.
-	API     API
+	// GitHub is served with its API, at the gateway's own address.
+	GitHub *github.Client
+	// Others are served for git only, each under its own name.
+	Others  []Server
 	Signer  signing.Signer
 	Machine machine.Namer
 	Changes *changes.Reader
@@ -84,7 +84,7 @@ func New(log *slog.Logger, cfg Config) *Gateway {
 
 // ServeHTTP answers one request.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	x := &exchange{Gateway: g, w: w, r: r, git: r.URL.Host != "", server: g.API, call: &github.Call{}}
+	x := &exchange{Gateway: g, w: w, r: r, git: r.URL.Host != "", server: g.GitHub, call: &github.Call{}}
 	x.limitBody()
 
 	if x.git {
@@ -94,7 +94,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Git reaches a server through this as an HTTP proxy. No other host is
 	// served, and neither are tunnels.
 	if r.Method == http.MethodConnect || x.git && (r.URL.Scheme != "http" || x.server == nil) {
-		x.refuse(http.StatusForbidden, "only "+strings.Join(g.served(), " and ")+" is served here")
+		x.refuse(http.StatusForbidden, "that host is not served here")
 
 		return
 	}
@@ -182,7 +182,7 @@ type exchange struct {
 	w   http.ResponseWriter
 	r   *http.Request
 	git bool
-	// server is where the request goes. For an API call it is Gateway.API.
+	// server is where the request goes. For an API call it is GitHub.
 	server Server
 	client broker.Client
 	call   *github.Call
@@ -207,7 +207,7 @@ func (x *exchange) describe(until time.Time) {
 
 	x.answer(map[string]any{
 		"account": x.client.Account, "id": x.client.Token, "expiresAt": until,
-		"signingKey": key, "signingEmail": x.Signer.Emails[x.API.Name()],
+		"signingKey": key, "signingEmail": x.Signer.Emails[x.GitHub.Name()],
 		"servers": x.served(),
 	})
 }
@@ -391,7 +391,7 @@ func (x *exchange) relay() {
 
 	// While it waits, a pull request or a branch can move, so an API call is
 	// read again. A push names its commits itself, and cannot be read twice.
-	read := func() (*github.Call, error) { return x.API.ReadREST(x.r, x.mayRead) }
+	read := func() (*github.Call, error) { return x.GitHub.ReadREST(x.r, x.mayRead) }
 	again := read
 
 	switch {
@@ -408,7 +408,7 @@ func (x *exchange) relay() {
 		}
 
 		x.r.URL.RawQuery = ""
-		read = func() (*github.Call, error) { return x.API.ReadGraphQL(x.r.Context(), body, x.mayRead) }
+		read = func() (*github.Call, error) { return x.GitHub.ReadGraphQL(x.r.Context(), body, x.mayRead) }
 		again = read
 	}
 
@@ -726,11 +726,11 @@ func (x *exchange) explain(err error) (why string, unsure bool) {
 }
 
 func (x *exchange) rewrite(p *httputil.ProxyRequest, token string) {
-	up := x.API.APIAddress()
+	up := x.GitHub.API
 	if x.git {
 		up = x.server.GitAddress()
 	} else if rest, ok := strings.CutPrefix(p.Out.URL.Path, github.UploadsPrefix+"/"); ok {
-		up = x.API.UploadsAddress()
+		up = x.GitHub.Uploads
 		p.Out.URL.Path, p.Out.URL.RawPath = "/"+rest, ""
 	}
 
@@ -801,7 +801,7 @@ func (x *exchange) returned(res *http.Response) error {
 	}
 
 	if v := res.Header.Get("Link"); v != "" {
-		repo := strings.TrimPrefix(x.call.Needs[0].Repo, x.API.Name())
+		repo := strings.TrimPrefix(x.call.Needs[0].Repo, x.GitHub.Name())
 		res.Header.Set("Link", byNumber.ReplaceAllString(x.pointBack(v), "/repos"+repo+"$1"))
 	}
 
@@ -904,9 +904,9 @@ var byNumber = regexp.MustCompile(`/repositories/\d+([/?>]|$)`)
 func (x *exchange) pointBack(s string) string {
 	base := func(u *url.URL) string { return strings.TrimSuffix(u.String(), "/") + "/" }
 	here := strings.TrimSuffix(x.URL, "/")
-	s = strings.ReplaceAll(s, base(x.API.UploadsAddress()), here+github.UploadsPrefix+"/")
+	s = strings.ReplaceAll(s, base(x.GitHub.Uploads), here+github.UploadsPrefix+"/")
 
-	return strings.ReplaceAll(s, base(x.API.APIAddress()), here+"/")
+	return strings.ReplaceAll(s, base(x.GitHub.API), here+"/")
 }
 
 // statusWriter records the status, and keeps headers back once a waiting push

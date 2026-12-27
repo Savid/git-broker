@@ -50,8 +50,8 @@ make demo           # git-broker, a fake GitHub and an agent's container in Dock
 - `internal/testutil/importguard/boundary_test.go` lists who may import what.
   The gateway and the management API never import each other.
 - The gateway knows a git server through `Server` in `internal/gateway/upstream.go`,
-  and picks one by the name that repos start with. `API` adds what GitHub's API
-  takes. A real token never goes with a repo of another server.
+  and picks one by the name that repos start with. Only GitHub's API is served. A
+  real token never goes with a repo of another server.
 
 ## Reading GitHub's calls
 

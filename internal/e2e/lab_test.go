@@ -179,7 +179,7 @@ func newLab(t *testing.T, opt options) *lab {
 
 	l.gateway = gateway.New(log, gateway.Config{
 		Broker: l.broker, Signer: signer, Machine: machine.ByAddress(), URL: "https://example.com", Hold: opt.hold, Temp: filepath.Join(l.dir, "tmp"),
-		Servers: append([]gateway.Server{gh}, opt.more...), API: gh,
+		GitHub: gh, Others: opt.more,
 		Changes: copies,
 	})
 

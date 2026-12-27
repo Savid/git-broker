@@ -128,7 +128,7 @@ func (x *exchange) mergeDetails(ctx context.Context, d *broker.Details) error {
 		return err
 	}
 
-	files, missing, err := x.API.MergeFiles(ctx, *x.call.Merge, token)
+	files, missing, err := x.GitHub.MergeFiles(ctx, *x.call.Merge, token)
 	if err != nil {
 		return err
 	}

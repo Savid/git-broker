@@ -42,7 +42,7 @@ func TestForwardNeedsADecision(t *testing.T) {
 	t.Cleanup(func() { _ = b.Close() })
 
 	gh := github.New(github.Config{Server: "github.com", Web: api, API: api, Uploads: api, Tokens: tokens})
-	g := New(log, Config{Broker: b, Servers: []Server{gh}, API: gh})
+	g := New(log, Config{Broker: b, GitHub: gh})
 
 	for range 50 {
 		w := httptest.NewRecorder()

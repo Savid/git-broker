@@ -71,6 +71,19 @@ func TestTokens(t *testing.T) {
 	}
 }
 
+func TestServerIsLowerCase(t *testing.T) {
+	t.Parallel()
+
+	c := github.New(github.Config{Server: "Git.Example.com"})
+	if err := c.CheckRepo("git.example.com/savid/a"); err != nil || c.Name() != "git.example.com" {
+		t.Errorf("%s does not have its own repo: %v", c.Name(), err)
+	}
+
+	if public, err := c.Public(t.Context(), "git.example.com/savid/a", ""); public || err == nil {
+		t.Errorf("without an API, public = %v, %v", public, err)
+	}
+}
+
 // Neither a failure nor a redirect says that a repo is public, and the token
 // does not follow a redirect.
 func TestVisibilityFailsClosed(t *testing.T) {

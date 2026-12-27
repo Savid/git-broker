@@ -408,13 +408,7 @@ func setup(ctx context.Context, args []string, stdout io.Writer) error {
 		return errors.New("the URL has to start with https://")
 	}
 
-	kept, err := cacheFile()
-	if err != nil {
-		return err
-	}
-
-	// A kept token may be another account's.
-	t, err := c.renew(ctx, kept)
+	t, err := c.newToken(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -438,12 +432,18 @@ func setup(ctx context.Context, args []string, stdout io.Writer) error {
 		c.Servers = me.Servers
 	}
 
-	path, err := configFile()
-	if err != nil {
+	for _, server := range c.servers() {
+		if !hostName.MatchString(server) {
+			return fmt.Errorf("%s serves %q, which is not a host's name, so nothing was changed", c.URL, server)
+		}
+	}
+
+	// First, or they would send the new token to the git-broker they are from.
+	if err = leaveServers(ctx, c.servers(), stdout); err != nil {
 		return err
 	}
 
-	if err = writeJSON(path, c); err != nil {
+	if err = c.save(t); err != nil {
 		return err
 	}
 
@@ -461,7 +461,7 @@ func setup(ctx context.Context, args []string, stdout io.Writer) error {
 			{"http." + plain + ".proxy", c.URL},
 			// An empty helper first drops the ones set elsewhere.
 			{"--replace-all", "credential." + strings.TrimSuffix(plain, "/") + ".helper", ""},
-			{"--add", "credential." + strings.TrimSuffix(plain, "/") + ".helper", "!git-broker credential"},
+			{"--add", "credential." + strings.TrimSuffix(plain, "/") + ".helper", gitHelper},
 		}...)
 	}
 
@@ -483,10 +483,75 @@ func setup(ctx context.Context, args []string, stdout io.Writer) error {
 
 	reach, err := setupGH(ctx, host, stdout)
 	if err == nil {
-		fmt.Fprintf(stdout, "%s through %s as %s\n", reach, c.URL, me.Account)
+		fmt.Fprintf(stdout, "%s through %s as %s, for %s\n", reach, c.URL, me.Account, strings.Join(c.servers(), ", "))
 	}
 
 	return err
+}
+
+// hostName is what the git config is given for a server: a host in lower case,
+// and maybe a port.
+var hostName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
+
+// save keeps the client and its token, in place of what may be another
+// account's.
+func (c client) save(t token) error {
+	kept, err := cacheFile()
+	if err != nil {
+		return err
+	}
+
+	path, err := configFile()
+	if err != nil {
+		return err
+	}
+
+	if err = writeJSON(kept, t); err != nil {
+		return err
+	}
+
+	return writeJSON(path, c)
+}
+
+// gitHelper is what git runs for its login.
+const gitHelper = "!git-broker credential"
+
+// leaveServers takes out what an earlier setup wrote for servers that are not
+// in keep.
+func leaveServers(ctx context.Context, keep []string, stdout io.Writer) error {
+	out, err := exec.CommandContext(ctx, "git", "config", "--global", "--get-regexp", `^credential\.http://.*\.helper$`, "^"+gitHelper+"$").Output()
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 { // there are none
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("git config: %w", err)
+	}
+
+	for line := range strings.Lines(string(out)) {
+		key, _, _ := strings.Cut(line, " ")
+		server := strings.TrimSuffix(strings.TrimPrefix(key, "credential.http://"), ".helper")
+
+		if slices.Contains(keep, server) {
+			continue
+		}
+
+		plain := "http://" + server
+		for _, name := range []string{"url." + plain + "/.insteadOf", "http." + plain + "/.proxy", "credential." + plain + ".helper"} {
+			err = pass(ctx, "git", "config", "--global", "--unset-all", name)
+			if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 5 { // it is not set
+				continue
+			}
+
+			if err != nil {
+				return fmt.Errorf("git config %s: %w", name, err)
+			}
+		}
+
+		fmt.Fprintf(stdout, "git no longer goes through git-broker for %s\n", server)
+	}
+
+	return nil
 }
 
 // setupGH points gh at git-broker, and returns what goes through it.
