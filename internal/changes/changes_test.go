@@ -3,13 +3,16 @@ package changes_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,7 +78,7 @@ func newReader(t *testing.T) (*changes.Reader, string) {
 	t.Helper()
 
 	dir := t.TempDir()
-	r := changes.NewReader(dir)
+	r := changes.NewReader(dir, nil)
 	t.Cleanup(r.Close)
 
 	return r, dir
@@ -182,5 +185,62 @@ func TestDeadConnection(t *testing.T) {
 
 	if took, err := read("b", 20*time.Second); err != nil {
 		t.Errorf("another repo meanwhile: %v after %s", err, took)
+	}
+}
+
+// The copy is fetched through the proxy that git-broker's own requests use,
+// and through no other.
+func TestFetchThroughProxy(t *testing.T) {
+	fake := github(t)
+
+	var asked atomic.Int64
+
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, password, _ := (&http.Request{Header: http.Header{"Authorization": r.Header["Proxy-Authorization"]}}).BasicAuth(); user != "me" || password != "secret" {
+			w.Header().Set("Proxy-Authenticate", "Basic")
+			w.WriteHeader(http.StatusProxyAuthRequired)
+
+			return
+		}
+
+		if r.URL.Host != "github.invalid" {
+			t.Errorf("asked for %s", r.URL)
+		}
+
+		asked.Add(1)
+		fake.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+
+	address, err := url.Parse(strings.Replace(proxy.URL, "http://", "http://me:secret@", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Only what git-broker decided counts, not what is around it.
+	t.Setenv("http_proxy", proxy.URL)
+	t.Setenv("ALL_PROXY", proxy.URL)
+
+	id, pack := commit(t, map[string][]byte{"f": []byte("x\n")})
+
+	for name, tc := range map[string]struct {
+		proxy changes.Proxy
+		works bool
+	}{
+		"through it":     {http.ProxyURL(address), true},
+		"none for this":  {http.ProxyURL(nil), false}, // the name does not exist
+		"none at all":    {nil, false},
+		"a broken proxy": {func(*http.Request) (*url.URL, error) { return nil, errors.New("broken") }, false},
+	} {
+		asked.Store(0)
+
+		r := changes.NewReader(t.TempDir(), tc.proxy)
+		_, diff, _, readErr := r.Read(t.Context(), "a", "http://github.invalid/savid/a", "real", []changes.Update{{Old: none, New: id, Ref: "refs/heads/x"}}, bytes.NewReader(pack))
+
+		r.Close()
+
+		if (readErr == nil) != tc.works || strings.Contains(diff, "+x") != tc.works || (asked.Load() > 0) != tc.works {
+			t.Errorf("%s: %v, %d requests, diff %q", name, readErr, asked.Load(), diff)
+		}
 	}
 }

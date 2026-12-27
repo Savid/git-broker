@@ -168,7 +168,7 @@ func newLab(t *testing.T, opt options) *lab {
 
 	l.manage = manage
 
-	copies := changes.NewReader(filepath.Join(l.dir, "repos"))
+	copies := changes.NewReader(filepath.Join(l.dir, "repos"), nil)
 	t.Cleanup(copies.Close)
 
 	l.gateway = gateway.New(log, gateway.Config{

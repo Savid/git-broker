@@ -120,6 +120,9 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
    your GitHub account. To upgrade, install the new binary and restart the
    service.
 
+   If the host reaches GitHub only through a proxy, set `HTTPS_PROXY` for the
+   service.
+
    If clients come from other machines on your tailnet, add
    `-tailscale-socket /run/tailscale/tailscaled.sock` to tell them apart by
    device. Then every client has to be on the tailnet: containers on

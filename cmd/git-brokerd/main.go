@@ -220,7 +220,7 @@ func serve(ctx context.Context, log *slog.Logger, o options) error {
 		manageCert = nil // it never leaves this host
 	}
 
-	copies := changes.NewReader(filepath.Join(o.data, "repos"))
+	copies := changes.NewReader(filepath.Join(o.data, "repos"), gh.Transport.Proxy)
 	defer copies.Close()
 
 	manageHTTP := httpd.New(log, "management", manage, manageCert)

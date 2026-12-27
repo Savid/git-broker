@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,11 +54,15 @@ const (
 	maxFetch = 10 * time.Minute
 )
 
+// Proxy names the proxy for a request, or nil for none, as in http.Transport.
+type Proxy func(*http.Request) (*url.URL, error)
+
 // Reader keeps a bare copy of each repo it is asked about, because an upload
 // holds only what the server does not have yet.
 type Reader struct {
-	dir  string
-	stop chan struct{}
+	dir   string
+	proxy Proxy
+	stop  chan struct{}
 
 	mu      sync.Mutex
 	copies  map[string]chan struct{} // held by the one fetch into a copy
@@ -64,14 +70,14 @@ type Reader struct {
 }
 
 // NewReader returns a reader that keeps its copies in dir, which nothing else
-// uses. It removes what a crash left there.
-func NewReader(dir string) *Reader {
+// uses. It removes what a crash left there. proxy can be nil.
+func NewReader(dir string, proxy Proxy) *Reader {
 	left, _ := filepath.Glob(filepath.Join(dir, "push-*"))
 	for _, path := range left {
 		_ = os.RemoveAll(path)
 	}
 
-	return &Reader{dir: dir, stop: make(chan struct{}), copies: map[string]chan struct{}{}}
+	return &Reader{dir: dir, proxy: proxy, stop: make(chan struct{}), copies: map[string]chan struct{}{}}
 }
 
 // Close stops the fetches that are still running. Read must not be called
@@ -116,6 +122,11 @@ func (r *Reader) Read(ctx context.Context, dir, url, token string, updates []Upd
 // refresh brings a copy up to date. The fetch goes on when ctx ends, so that
 // the first push to a large repo leaves a copy for the next one.
 func (r *Reader) refresh(ctx context.Context, bare, url, token string) error {
+	through, err := r.through(ctx, url)
+	if err != nil {
+		return err
+	}
+
 	r.mu.Lock()
 
 	busy, ok := r.copies[bare]
@@ -142,21 +153,47 @@ func (r *Reader) refresh(ctx context.Context, bare, url, token string) error {
 		}
 	})
 	r.fetches.Go(func() {
-		done <- fetch(fetchCtx, bare, url, token)
+		done <- fetch(fetchCtx, bare, url, token, through)
 
 		cancel()
 		<-busy
 	})
 
 	select {
-	case err := <-done:
+	case err = <-done:
 		return err
 	case <-ctx.Done():
 		return fmt.Errorf("the copy of the repo is still being fetched: %w", ctx.Err())
 	}
 }
 
-func fetch(ctx context.Context, bare, url, token string) error {
+// through returns the environment that sends git the way git-broker's own
+// requests to address go. git's rules for proxies are not quite Go's, so it is
+// told the outcome.
+func (r *Reader) through(ctx context.Context, address string) ([]string, error) {
+	if r.proxy == nil {
+		return nil, nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+
+	proxy, err := r.proxy(req)
+	if err != nil || proxy == nil {
+		return nil, err
+	}
+
+	use := *proxy
+	if use.Scheme == "socks5" {
+		use.Scheme = "socks5h" // Go lets the proxy look names up, too
+	}
+
+	return []string{"http_proxy=" + use.String(), "https_proxy=" + use.String()}, nil
+}
+
+func fetch(ctx context.Context, bare, url, token string, through []string) error {
 	if err := os.MkdirAll(bare, 0o700); err != nil {
 		return err
 	}
@@ -172,7 +209,7 @@ func fetch(ctx context.Context, bare, url, token string) error {
 	}
 
 	auth := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
-	g := git{dir: bare, env: []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=" + auth}}
+	g := git{dir: bare, env: append([]string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=" + auth}, through...)}
 
 	// A connection that went dead would otherwise hold the copy for good.
 	// GitHub can be quiet for a while before it sends a large repo.
