@@ -19,21 +19,16 @@ type Push struct {
 	Updates []RefUpdate
 	// SideBand says that the client shows messages while it waits.
 	SideBand bool
-	options  bool
+	// options says that push options follow the branches.
+	options bool
 }
 
-// SkipToPack reads past the front of an upload to its commits.
+// SkipToPack reads past the front of an upload to its commits. ReadGit has
+// refused the ones where anything else comes in between.
 func SkipToPack(r io.Reader) error {
-	push, err := readUpdates(r)
-	if err != nil || !push.options {
-		return err
-	}
+	_, err := readUpdates(r)
 
-	for {
-		if line, lineErr := readLine(r); lineErr != nil || line == nil {
-			return lineErr
-		}
-	}
+	return err
 }
 
 // RefUpdate moves one ref from one commit to another. Zeros mean none.
@@ -140,6 +135,12 @@ func (c *Call) readPush(r *http.Request, repo string) error {
 		c.need(n)
 	}
 
+	// Refused for announcing them, even if none follow: what they do is up to
+	// the server, and some can make a private repo public.
+	if push.options {
+		return refuse("push options are not passed on, because some servers change a repo's settings by them. Push without -o, and look for push.pushOption in your git config")
+	}
+
 	c.seal(fmt.Sprint(push.Updates))
 
 	return nil
@@ -206,9 +207,14 @@ func readUpdates(r io.Reader) (*Push, error) {
 			return nil, refuse("one push can change up to %d branches and tags", maxRefs)
 		}
 
-		has := strings.Fields(caps)
+		has := strings.Fields(strings.ReplaceAll(caps, "\x00", " "))
 		push.SideBand = push.SideBand || slices.Contains(has, "side-band-64k")
-		push.options = push.options || slices.Contains(has, "push-options")
+		// Git takes push-options=anything for it too.
+		push.options = push.options || slices.ContainsFunc(has, func(s string) bool {
+			name, _, _ := strings.Cut(s, "=")
+
+			return name == "push-options"
+		})
 		push.Updates = append(push.Updates, RefUpdate{Old: f[0], New: f[1], Ref: f[2]})
 	}
 }

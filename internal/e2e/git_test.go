@@ -66,3 +66,34 @@ func TestRefusedPushes(t *testing.T) {
 	c.ok("git clone -q https://github.com/savid/open")
 	c.refused("cd open && git commit -q --allow-empty -m x && git push origin HEAD:agent/x", "it may not push")
 }
+
+// What a push option does is up to the server, so none is passed on, not even
+// to a branch the account may push to.
+func TestPushOptionsAreRefused(t *testing.T) {
+	t.Parallel()
+
+	l := newLab(t, options{})
+	savid := l.admin()
+	c := l.container(agentIP, savid.account("container", "12h", grants()))
+	c.clone()
+
+	const reason = "push options are not passed on"
+
+	c.refused("cd a && git push -o repo.private=false origin HEAD:agent/one", reason)
+	c.refused("cd a && git -c push.pushOption=ci.skip push origin HEAD:agent/one", reason)
+
+	// Refused at once: nobody is asked about it.
+	c.refused("cd a && git push -o ci.skip origin HEAD:main", reason)
+
+	for _, r := range l.github.Requests() {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/git-receive-pack") {
+			t.Errorf("%s reached GitHub", r.Path)
+		}
+	}
+
+	if got := savid.events("request.refused"); len(got) != 3 || !strings.Contains(got[0].Reason, reason) {
+		t.Errorf("the log says %+v", got)
+	}
+
+	c.ok("cd a && git push origin HEAD:agent/one")
+}

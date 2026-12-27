@@ -223,7 +223,7 @@ func (k *keptPush) rewind() error {
 	return err
 }
 
-// toPack moves past the branch names, and any push options, to the commits.
+// toPack moves past the branch names to the commits.
 func (k *keptPush) toPack() error {
 	if err := k.rewind(); err != nil {
 		return err
