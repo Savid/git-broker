@@ -466,6 +466,8 @@ func (s EventType) Validate() error {
 		return nil
 	case "stream.ready":
 		return nil
+	case "stream.missed":
+		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
 	}

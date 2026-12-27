@@ -309,11 +309,12 @@ func TestLogNamesWhatDecided(t *testing.T) {
 	verdict(t, b, agent, push("y"))
 	verdict(t, b, agent, []policy.Need{{Action: policy.CI, Repo: repo}})
 
-	events, err := b.Events(t.Context(), 0, broker.EventFilter{Types: []broker.EventType{broker.RequestAllowed, broker.RequestRefused}}, 10)
+	page, err := b.ReadLog(t.Context(), 0, broker.EventFilter{Types: []broker.EventType{broker.RequestAllowed, broker.RequestRefused}}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	events := page.Events
 	if len(events) != 2 || events[0].Approval != id || events[1].Type != broker.RequestRefused || events[1].Reason == "" {
 		t.Errorf("logged %+v", events)
 	}

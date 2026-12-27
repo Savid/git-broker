@@ -88,11 +88,15 @@ func ending(t time.Time) *time.Time {
 func (t *tx) event(ctx context.Context, e Event) (int64, error) {
 	e.ID, e.At = 0, time.Time{}
 
+	data := toJSON(e)
+
 	res, err := t.ExecContext(ctx, "INSERT INTO events (at, type, account, data) VALUES (?, ?, ?, ?)",
-		t.now.UnixMilli(), e.Type, e.Account, toJSON(e))
+		t.now.UnixMilli(), e.Type, e.Account, data)
 	if err != nil {
 		return 0, fmt.Errorf("event log: %w", err)
 	}
+
+	t.logged += int64(len(data)) + rowSize
 
 	return res.LastInsertId()
 }
@@ -103,9 +107,8 @@ type EventFilter struct {
 	Accounts []string
 }
 
-// Events returns up to limit events after the one with ID after, oldest first.
-// It holds nothing open, so a slow reader cannot hold up a writer.
-func (b *Broker) Events(ctx context.Context, after int64, f EventFilter, limit int) ([]Event, error) {
+// events returns up to limit events after the one with ID after, oldest first.
+func events(ctx context.Context, q querier, after int64, f EventFilter, limit int) ([]Event, error) {
 	query := "SELECT id, at, type, data FROM events WHERE id > ?"
 	args := []any{after}
 
@@ -123,13 +126,13 @@ func (b *Broker) Events(ctx context.Context, after int64, f EventFilter, limit i
 		}
 	}
 
-	rows, err := b.read.QueryContext(ctx, query+" ORDER BY id LIMIT ?", append(args, limit)...)
+	rows, err := q.QueryContext(ctx, query+" ORDER BY id LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	events := []Event{}
+	list := []Event{}
 
 	for rows.Next() {
 		var (
@@ -148,10 +151,10 @@ func (b *Broker) Events(ctx context.Context, after int64, f EventFilter, limit i
 		}
 
 		e.ID, e.At, e.Type = id, fromMillis(at), kind
-		events = append(events, e)
+		list = append(list, e)
 	}
 
-	return events, rows.Err()
+	return list, rows.Err()
 }
 
 // CheckEvent refuses the ID of an event that has not happened. A reader has
@@ -168,9 +171,15 @@ func (b *Broker) CheckEvent(ctx context.Context, after int64) error {
 
 // LastEvent returns the ID of the newest event, or 0.
 func (b *Broker) LastEvent(ctx context.Context) (int64, error) {
+	return lastEvent(ctx, b.read)
+}
+
+// lastEvent asks for the last ID that was given out: that event may have been
+// removed since.
+func lastEvent(ctx context.Context, q querier) (int64, error) {
 	var id int64
 
-	err := b.read.QueryRowContext(ctx, "SELECT coalesce(max(id), 0) FROM events").Scan(&id)
+	err := q.QueryRowContext(ctx, "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0)").Scan(&id)
 
 	return id, err
 }

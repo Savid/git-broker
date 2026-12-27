@@ -1290,7 +1290,8 @@ func (s *Server) handleListApprovalsRequest(args [0]string, argsEscaped bool, w 
 //
 // Needs the `events` right. Oldest first, 100 at a time unless `limit` says otherwise. To read on,
 // pass the last event's ID as `after`. An `after` past the newest event gets a 409: the log was
-// restored from a backup.
+// restored from a backup. The oldest events are removed after a while: if `prunedThrough` is higher
+// than your `after`, you may have missed some.
 //
 // GET /api/v1/events
 func (s *Server) handleListEventsRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
@@ -2625,6 +2626,10 @@ func (s *Server) handleSetLimitRequest(args [0]string, argsEscaped bool, w http.
 // reconnect with the last ID you saw in `Last-Event-ID`, as browsers do by themselves, or in `after`.
 // Without either, the stream starts with what happens next. An ID past the newest event gets a 409:
 // the log was restored from a backup, and IDs are used again. Then read it again from 0.
+//
+// The oldest events are removed after a while. If that happened to events after the ID you gave, or
+// before you got to them, `stream.missed` says so, and the stream goes on with those that are left.
+// Look at the approvals, limits and sessions then, instead of relying on the log.
 //
 // The first event is always `stream.ready`, whose ID is where the stream starts: keep it, so that you
 // can catch up even if you are cut off before anything happens. A `: ping` comment keeps idle

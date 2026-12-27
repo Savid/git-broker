@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // the "sqlite" driver, in pure Go
@@ -48,12 +49,16 @@ type RefusedError struct{ Reason string }
 
 func (r RefusedError) Error() string { return r.Reason }
 
-// Options tune a Broker. The zero value is what production uses.
+// Options tune a Broker.
 type Options struct {
 	// TokenLife is how long a token works. Zero takes an hour.
 	TokenLife time.Duration
 	// Now returns the current time; nil takes time.Now. Tests set it.
 	Now func() time.Time
+	// KeepLog is how long an event stays in the log, and MaxLog about how many
+	// bytes the log can take. Zero keeps everything.
+	KeepLog time.Duration
+	MaxLog  int64
 }
 
 // Broker is git-broker's state.
@@ -62,6 +67,10 @@ type Broker struct {
 	opt  Options
 	db   *sql.DB // one connection, so that writes follow one another
 	read *sql.DB
+
+	openedAt int64 // the newest event when the database was opened
+	measured bool  // whether logSize includes what was there by then
+	logSize  atomic.Int64
 
 	mu      sync.Mutex
 	changed chan struct{} // closed and replaced after every write
@@ -112,6 +121,10 @@ func Open(ctx context.Context, log *slog.Logger, path string, opt Options) (*Bro
 		return nil, fmt.Errorf("database: %w", err)
 	}
 
+	if b.openedAt, err = b.LastEvent(ctx); err != nil {
+		return nil, errors.Join(fmt.Errorf("database: %w", err), b.Close())
+	}
+
 	return b, nil
 }
 
@@ -124,9 +137,11 @@ func (b *Broker) migrate(ctx context.Context) error {
 
 		switch version {
 		case schemaVersion:
-			return nil
+			_, err := t.ExecContext(ctx, prunedTable)
+
+			return err
 		case 0:
-			_, err := t.ExecContext(ctx, schema+"\nPRAGMA user_version = "+strconv.Itoa(schemaVersion)+";")
+			_, err := t.ExecContext(ctx, schema+"\n"+prunedTable+"\nPRAGMA user_version = "+strconv.Itoa(schemaVersion)+";")
 
 			return err
 		}
@@ -148,7 +163,8 @@ type querier interface {
 
 type tx struct {
 	*sql.Tx
-	now time.Time
+	now    time.Time
+	logged int64 // bytes that this adds to the log
 }
 
 // write runs fn in a transaction and then wakes everyone who waits on a
@@ -162,7 +178,8 @@ func (b *Broker) write(ctx context.Context, fn func(ctx context.Context, t *tx) 
 		return fmt.Errorf("database: %w", err)
 	}
 
-	if err = fn(ctx, &tx{Tx: dbtx, now: b.opt.Now()}); err != nil {
+	t := &tx{Tx: dbtx, now: b.opt.Now()}
+	if err = fn(ctx, t); err != nil {
 		_ = dbtx.Rollback()
 
 		return err
@@ -171,6 +188,8 @@ func (b *Broker) write(ctx context.Context, fn func(ctx context.Context, t *tx) 
 	if err = dbtx.Commit(); err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
+
+	b.logSize.Add(t.logged)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()

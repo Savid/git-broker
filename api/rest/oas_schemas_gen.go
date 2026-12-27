@@ -913,6 +913,9 @@ func (s *Event) SetUntil(val OptDateTime) {
 //   - `login.created`, `login.deleted`: a management login. `by` is its name.
 //   - `login.refused`: a management login was used from another machine than its own.
 //   - `stream.ready`: only in the stream, never in the log.
+//   - `stream.missed`: only in the stream. Events after this ID were removed from the log before you
+//     read them. Some of them may not have been of the types and accounts you asked for. `reason` says
+//     up to which ID.
 //
 // Ref: #/components/schemas/EventType
 type EventType string
@@ -944,6 +947,7 @@ const (
 	EventTypeLoginDeleted      EventType = "login.deleted"
 	EventTypeLoginRefused      EventType = "login.refused"
 	EventTypeStreamReady       EventType = "stream.ready"
+	EventTypeStreamMissed      EventType = "stream.missed"
 )
 
 // AllValues returns all EventType values.
@@ -975,6 +979,7 @@ func (EventType) AllValues() []EventType {
 		EventTypeLoginDeleted,
 		EventTypeLoginRefused,
 		EventTypeStreamReady,
+		EventTypeStreamMissed,
 	}
 }
 
@@ -1032,6 +1037,8 @@ func (s EventType) MarshalText() ([]byte, error) {
 	case EventTypeLoginRefused:
 		return []byte(s), nil
 	case EventTypeStreamReady:
+		return []byte(s), nil
+	case EventTypeStreamMissed:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -1118,6 +1125,9 @@ func (s *EventType) UnmarshalText(data []byte) error {
 		return nil
 	case EventTypeStreamReady:
 		*s = EventTypeStreamReady
+		return nil
+	case EventTypeStreamMissed:
+		*s = EventTypeStreamMissed
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -1388,12 +1398,25 @@ func (s *ListApprovalsOK) SetApprovals(val []Approval) {
 }
 
 type ListEventsOK struct {
-	Events []Event `json:"events"`
+	// The newest event that was removed from the log, or 0. Some older ones can still be there, because
+	// they were kept for longer.
+	PrunedThrough int64   `json:"prunedThrough"`
+	Events        []Event `json:"events"`
+}
+
+// GetPrunedThrough returns the value of PrunedThrough.
+func (s *ListEventsOK) GetPrunedThrough() int64 {
+	return s.PrunedThrough
 }
 
 // GetEvents returns the value of Events.
 func (s *ListEventsOK) GetEvents() []Event {
 	return s.Events
+}
+
+// SetPrunedThrough sets the value of PrunedThrough.
+func (s *ListEventsOK) SetPrunedThrough(val int64) {
+	s.PrunedThrough = val
 }
 
 // SetEvents sets the value of Events.

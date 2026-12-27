@@ -435,7 +435,8 @@ paths:
         Needs the `events` right. Oldest first, 100 at a time unless `limit`
         says otherwise. To read on, pass the last event's ID as `after`. An
         `after` past the newest event gets a 409: the log was restored from a
-        backup.
+        backup. The oldest events are removed after a while: if `prunedThrough`
+        is higher than your `after`, you may have missed some.
       security:
         - login: [events]
       parameters:
@@ -456,8 +457,15 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [events]
+                required: [events, prunedThrough]
                 properties:
+                  prunedThrough:
+                    type: integer
+                    format: int64
+                    description: >-
+                      The newest event that was removed from the log, or 0.
+                      Some older ones can still be there, because they were
+                      kept for longer.
                   events:
                     type: array
                     items:
@@ -476,6 +484,12 @@ paths:
         either, the stream starts with what happens next. An ID past the newest
         event gets a 409: the log was restored from a backup, and IDs are used
         again. Then read it again from 0.
+
+
+        The oldest events are removed after a while. If that happened to events
+        after the ID you gave, or before you got to them, `stream.missed` says
+        so, and the stream goes on with those that are left. Look at the
+        approvals, limits and sessions then, instead of relying on the log.
 
 
         The first event is always `stream.ready`, whose ID is where the stream
@@ -1003,6 +1017,11 @@ components:
         than its own.
 
         - `stream.ready`: only in the stream, never in the log.
+
+        - `stream.missed`: only in the stream. Events after this ID were
+        removed from the log before you read them. Some of them may not have
+        been of the types and accounts you asked for. `reason` says up to
+        which ID.
       enum:
         - request.allowed
         - request.refused
@@ -1030,6 +1049,7 @@ components:
         - login.deleted
         - login.refused
         - stream.ready
+        - stream.missed
     Event:
       type: object
       description: >-

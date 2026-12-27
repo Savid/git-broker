@@ -3,6 +3,7 @@ package changes_test
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -75,7 +76,7 @@ func newReader(t *testing.T) (*changes.Reader, string) {
 	t.Helper()
 
 	dir := t.TempDir()
-	r := changes.NewReader(dir)
+	r := changes.NewReader(t.Context(), slog.New(slog.DiscardHandler), dir, 0)
 	t.Cleanup(r.Close)
 
 	return r, dir

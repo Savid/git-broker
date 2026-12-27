@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,23 +56,33 @@ const (
 // Reader keeps a bare copy of each repo it is asked about, because an upload
 // holds only what the server does not have yet.
 type Reader struct {
+	log  *slog.Logger
 	dir  string
+	max  int64
 	stop chan struct{}
 
-	mu      sync.Mutex
-	copies  map[string]chan struct{} // held by the one fetch into a copy
-	fetches sync.WaitGroup
+	mu       sync.Mutex
+	copies   map[string]*heldCopy // those in use, by path
+	fetches  sync.WaitGroup
+	trimming sync.Mutex
 }
 
+// asidePrefix starts the names of what is in dir only for a moment.
+const asidePrefix = "push-"
+
 // NewReader returns a reader that keeps its copies in dir, which nothing else
-// uses. It removes what a crash left there.
-func NewReader(dir string) *Reader {
-	left, _ := filepath.Glob(filepath.Join(dir, "push-*"))
+// uses, and removes the least recently used ones when they take more than
+// maxBytes. Zero keeps them all. It removes what a crash left there.
+func NewReader(ctx context.Context, log *slog.Logger, dir string, maxBytes int64) *Reader {
+	left, _ := filepath.Glob(filepath.Join(dir, asidePrefix+"*"))
 	for _, path := range left {
 		_ = os.RemoveAll(path)
 	}
 
-	return &Reader{dir: dir, stop: make(chan struct{}), copies: map[string]chan struct{}{}}
+	r := &Reader{log: log, dir: dir, max: maxBytes, stop: make(chan struct{}), copies: map[string]*heldCopy{}}
+	r.fetches.Go(func() { r.trim(ctx) }) // the maximum may be lower than it was
+
+	return r
 }
 
 // Close stops the fetches that are still running. Read must not be called
@@ -89,12 +100,16 @@ func (r *Reader) Read(ctx context.Context, dir, url, token string, updates []Upd
 	}
 
 	bare := filepath.Join(r.dir, filepath.FromSlash(dir))
-	if err = r.refresh(ctx, bare, url, token); err != nil {
+
+	c := r.take(bare)
+	defer r.leave(bare)
+
+	if err = r.refresh(ctx, c, bare, url, token); err != nil {
 		return nil, "", "", err
 	}
 
 	// The new objects stay out of the copy.
-	aside, err := os.MkdirTemp(r.dir, "push-")
+	aside, err := os.MkdirTemp(r.dir, asidePrefix)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -115,18 +130,9 @@ func (r *Reader) Read(ctx context.Context, dir, url, token string, updates []Upd
 
 // refresh brings a copy up to date. The fetch goes on when ctx ends, so that
 // the first push to a large repo leaves a copy for the next one.
-func (r *Reader) refresh(ctx context.Context, bare, url, token string) error {
-	r.mu.Lock()
-
-	busy, ok := r.copies[bare]
-	if !ok {
-		busy = make(chan struct{}, 1)
-		r.copies[bare] = busy
-	}
-	r.mu.Unlock()
-
+func (r *Reader) refresh(ctx context.Context, c *heldCopy, bare, url, token string) error {
 	select {
-	case busy <- struct{}{}:
+	case c.busy <- struct{}{}:
 	case <-ctx.Done():
 		return fmt.Errorf("the copy of the repo is still being fetched: %w", ctx.Err())
 	}
@@ -141,11 +147,15 @@ func (r *Reader) refresh(ctx context.Context, bare, url, token string) error {
 		case <-fetchCtx.Done():
 		}
 	})
+
+	r.take(bare) // the fetch can go on for longer than its caller
 	r.fetches.Go(func() {
 		done <- fetch(fetchCtx, bare, url, token)
 
 		cancel()
-		<-busy
+		<-c.busy
+		r.leave(bare)
+		r.trim(context.WithoutCancel(ctx)) // only a fetch makes copies grow
 	})
 
 	select {

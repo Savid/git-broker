@@ -67,7 +67,8 @@ CREATE TABLE approvals (
 
 CREATE INDEX approvals_by_session ON approvals (session, status);
 
--- The full record. Rows are only ever added.
+-- The record. Rows are added, and after a while the oldest are removed
+-- (prune.go). An ID is never used again.
 CREATE TABLE events (
 	id      INTEGER PRIMARY KEY AUTOINCREMENT,
 	at      INTEGER NOT NULL,

@@ -1972,6 +1972,8 @@ func (s *EventType) Decode(d *jx.Decoder) error {
 		*s = EventTypeLoginRefused
 	case EventTypeStreamReady:
 		*s = EventTypeStreamReady
+	case EventTypeStreamMissed:
+		*s = EventTypeStreamMissed
 	default:
 		*s = EventType(v)
 	}
@@ -2792,6 +2794,10 @@ func (s *ListEventsOK) Encode(e *jx.Encoder) {
 // encodeFields encodes fields.
 func (s *ListEventsOK) encodeFields(e *jx.Encoder) {
 	{
+		e.FieldStart("prunedThrough")
+		e.Int64(s.PrunedThrough)
+	}
+	{
 		e.FieldStart("events")
 		e.ArrStart()
 		for _, elem := range s.Events {
@@ -2801,8 +2807,9 @@ func (s *ListEventsOK) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfListEventsOK = [1]string{
-	0: "events",
+var jsonFieldsNameOfListEventsOK = [2]string{
+	0: "prunedThrough",
+	1: "events",
 }
 
 // Decode decodes ListEventsOK from json.
@@ -2814,8 +2821,20 @@ func (s *ListEventsOK) Decode(d *jx.Decoder) error {
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
-		case "events":
+		case "prunedThrough":
 			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Int64()
+				s.PrunedThrough = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"prunedThrough\"")
+			}
+		case "events":
+			requiredBitSet[0] |= 1 << 1
 			if err := func() error {
 				s.Events = make([]Event, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -2842,7 +2861,7 @@ func (s *ListEventsOK) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000001,
+		0b00000011,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

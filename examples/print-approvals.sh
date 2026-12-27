@@ -1,8 +1,8 @@
 #!/bin/sh
 # Prints each new approval request as it arrives. After a break it carries on
-# from the last event it saw, so it misses none, but it does not show what was
-# waiting before it started. It needs curl, jq and a login with the events right
-# in a curl config file:
+# from the last event it saw, and says so if git-broker has removed some since.
+# It does not show what was waiting before it started. It needs curl, jq and a
+# login with the events right in a curl config file:
 #
 #   header = "Authorization: Bearer gbm_…"
 #
@@ -23,7 +23,8 @@ while true; do
 			'data: '*) data=${line#data: } ;;
 			'') # the event is whole, so it counts as seen once it is printed
 				[ -n "$data" ] && printf '%s\n' "$data" |
-					jq -r 'select(.type == "approval.requested") | "\(.approval)  \(.account) wants to \(.needs | map("\(.action) \(.detail // .ref // "") in \(.repo // "its session")") | join(" and "))"' &&
+					jq -r 'if .type == "stream.missed" then "Some requests may be missing: \(.reason)" else empty end,
+						(select(.type == "approval.requested") | "\(.approval)  \(.account) wants to \(.needs | map("\(.action) \(.detail // .ref // "") in \(.repo // "its session")") | join(" and "))")' &&
 					echo "$id" > "$seen"
 				data=
 				;;

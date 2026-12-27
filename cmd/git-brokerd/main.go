@@ -39,6 +39,11 @@ var version = "dev"
 
 const defaultData = "/var/lib/git-broker"
 
+const (
+	mb    = 1 << 20
+	maxMB = 1 << 40
+)
+
 func main() {
 	// Everything this writes is for its own user only.
 	syscall.Umask(0o077)
@@ -62,6 +67,9 @@ type options struct {
 	tlsCert, tlsKey string
 	signEmail       string
 	hold            time.Duration
+	keepLog         time.Duration
+	maxLog          int64
+	maxCopies       int64
 	tailscale       string
 	fakeGitHub      string
 	logFormat       string
@@ -85,6 +93,9 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.tlsKey, "tls-key", "", "the certificate's private key, as PEM (required)")
 	fs.StringVar(&o.signEmail, "sign-email", "", "sign only commits by this email; it has to be one of your GitHub account's")
 	fs.DurationVar(&o.hold, "hold", 90*time.Second, "how long a request waits for an approval")
+	fs.DurationVar(&o.keepLog, "keep-log", 90*24*time.Hour, "how long events and ended approvals are kept, at least 24h; 0 keeps them for ever")
+	fs.Int64Var(&o.maxLog, "max-log", 1024, "how many MB the log can take before the oldest requests are removed early; 0 for no limit")
+	fs.Int64Var(&o.maxCopies, "max-copies", 10240, "how many MB the copies of repos can take before the least recently used ones are removed; 0 for no limit")
 	fs.StringVar(&o.tailscale, "tailscale-socket", "", "tell machines apart by Tailscale device, asking the tailscaled at this socket, instead of by address")
 	fs.StringVar(&o.fakeGitHub, "fake-github", "", "for tests: use the fake GitHub at this address instead of the real one")
 	fs.StringVar(&o.logFormat, "log-format", "text", "log format: text or json")
@@ -127,9 +138,31 @@ func (o options) check(rest []string) error {
 		return errors.New("-hold has to be longer than nothing")
 	}
 
+	if err := o.checkSizes(); err != nil {
+		return err
+	}
+
 	_, err := loopback(o.manageListen)
 
 	return err
+}
+
+// checkSizes refuses what would remove events while requests still run on them,
+// and a size so large that it turns negative in bytes.
+func (o options) checkSizes() error {
+	if o.keepLog != 0 && o.keepLog < 24*time.Hour {
+		return errors.New("-keep-log has to be 24h or longer, or 0 to keep events for ever")
+	}
+
+	if o.maxLog < 0 || o.maxLog > maxMB || o.maxLog > 0 && o.maxLog < 10 {
+		return errors.New("-max-log has to be 10 MB or more, or 0 for no limit")
+	}
+
+	if o.maxCopies < 0 || o.maxCopies > maxMB {
+		return errors.New("-max-copies has to be a number of MB, or 0 for no limit")
+	}
+
+	return nil
 }
 
 // loopback reports whether the management address stays on this host. An
@@ -180,7 +213,7 @@ func serve(ctx context.Context, log *slog.Logger, o options) error {
 		return err
 	}
 
-	b, err := broker.Open(ctx, log, database(o.data), broker.Options{})
+	b, err := broker.Open(ctx, log, database(o.data), broker.Options{KeepLog: o.keepLog, MaxLog: o.maxLog * mb})
 	if err != nil {
 		return err
 	}
@@ -220,7 +253,7 @@ func serve(ctx context.Context, log *slog.Logger, o options) error {
 		manageCert = nil // it never leaves this host
 	}
 
-	copies := changes.NewReader(filepath.Join(o.data, "repos"))
+	copies := changes.NewReader(ctx, log, filepath.Join(o.data, "repos"), o.maxCopies*mb)
 	defer copies.Close()
 
 	manageHTTP := httpd.New(log, "management", manage, manageCert)
@@ -230,6 +263,8 @@ func serve(ctx context.Context, log *slog.Logger, o options) error {
 		Broker: b, GitHub: gh, Signer: signer, Machine: names, URL: o.url, Hold: o.hold, Temp: temp,
 		Changes: copies,
 	}), cert)
+
+	go watchDisk(ctx, log, o.data, freeSpace)
 
 	return both(ctx, b, listening{manageHTTP, o.manageListen}, listening{gatewayHTTP, o.listen})
 }

@@ -267,8 +267,9 @@ for. To allow every branch but `main`, use `["*", "!main"]`.
   with the default branch.
 - One account can run 32 requests at a time and have 3 pushes waiting. How many
   it makes over time is not limited, so it can use up GitHub's hourly allowance.
-- **The log is never shortened**, and each request adds about 1 KB. If an agent
-  gets stuck in a loop and the disk fills up, git-broker refuses everything.
+- **A full disk stops everything**, because nothing is forwarded before it is
+  logged. git-broker limits what it takes itself (see [Files](#files)), and its
+  daemon log warns while the disk is nearly full.
 - After a write, `may or may not have happened` means that GitHub's answer was
   lost. Look at GitHub before you try again.
 
@@ -282,6 +283,24 @@ for. To allow every branch but `main`, use `["*", "!main"]`.
 | `keys/ACCOUNT` | Each account's signing key |
 | `git-broker.db` | Accounts, grants, limits, approvals and the log. Logins and tokens are kept only as hashes |
 | `repos/`, `tmp/` | Copies of repos, and pushes that wait |
+
+**git-broker removes old data by itself.** These flags say when, and `0` keeps
+everything:
+
+| Flag | Default | What is removed |
+| --- | --- | --- |
+| `-keep-log` | `2160h` (90 days) | Events, and approvals that ended, once they are older |
+| `-max-log` | `1024` MB | The oldest events above that size, however new. At about 1 KB a request, that is about a million requests |
+| `-max-copies` | `10240` MB | The copies of repos that were used longest ago. They are fetched again when a push needs them |
+
+- Events about a limit, a session or an approval that is still in force stay.
+- An agent stuck in a loop can fill the log and push out older requests, its own
+  and those of others. It never pushes out what you did, such as answers, limits
+  and changes to accounts, and the daemon's log warns when it happens. To keep
+  every request, follow the event stream with a tool that saves it elsewhere.
+- A tool that follows the log and was away for too long gets `stream.missed`.
+- The database file does not get smaller; the room is used again. The copy used
+  last always stays, so one large repo can go over the limit.
 
 **To back it up**, stop git-brokerd and copy the whole directory; the database
 is more than one file. A restore brings back what you revoked since. Before you
