@@ -485,6 +485,65 @@ func TestQuestionNeedsItsGrant(t *testing.T) {
 	}
 }
 
+// A session can last for 30 days and not a moment longer. Tokens and approvals
+// do not get longer with it.
+func TestLongestSession(t *testing.T) {
+	t.Parallel()
+
+	const longest = 30 * 24 * time.Hour
+
+	b, c, _, _ := setup(t)
+	a := account()
+	a.Name = "unwatched"
+
+	a.Session = longest + time.Millisecond
+	if _, _, err := b.CreateAccount(t.Context(), "savid", a); !errors.Is(err, broker.ErrInvalid) {
+		t.Errorf("a longer session than 30 days: %v", err)
+	}
+
+	a.Session = longest
+
+	_, login, err := b.CreateAccount(t.Context(), "savid", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a.Session++
+	if _, err = b.UpdateAccount(t.Context(), "savid", a); !errors.Is(err, broker.ErrInvalid) {
+		t.Errorf("changed to more than 30 days: %v", err)
+	}
+
+	agent := client(t, b, login, here)
+	read := []policy.Need{{Action: policy.Read, Repo: repo}}
+
+	if _, err = b.AnswerApproval(t.Context(), "savid", raise(t, b, agent, push("")), broker.Answer{Allow: true, For: 25 * time.Hour}); !errors.Is(err, broker.ErrInvalid) {
+		t.Errorf("an approval for longer than a day: %v", err)
+	}
+
+	c.now = c.now.Add(time.Hour)
+
+	if _, _, err = b.Check(t.Context(), agent, read); !errors.Is(err, broker.ErrUnauthenticated) {
+		t.Errorf("a token after an hour: %v", err)
+	}
+
+	c.now = c.now.Add(longest - time.Hour - time.Millisecond)
+
+	agent = client(t, b, login, here)
+	if got := verdict(t, b, agent, read); got != policy.Allow {
+		t.Errorf("just before its end: verdict %d", got)
+	}
+
+	c.now = c.now.Add(time.Millisecond)
+
+	if got := verdict(t, b, agent, read); got != policy.Ask {
+		t.Errorf("at its end: verdict %d", got)
+	}
+
+	if got := verdict(t, b, client(t, b, login, here), read); got != policy.Ask {
+		t.Errorf("with a new token after its end: verdict %d", got)
+	}
+}
+
 func TestShorterSession(t *testing.T) {
 	t.Parallel()
 

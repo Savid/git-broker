@@ -8,7 +8,7 @@ import (
 	"github.com/savid/git-broker/pkg/policy"
 )
 
-const maxSession = 24 * time.Hour
+const maxSession = 30 * 24 * time.Hour
 
 // Account is one service account.
 type Account struct {
@@ -25,7 +25,7 @@ func (a Account) validate() error {
 	}
 
 	if a.Session <= 0 || a.Session > maxSession {
-		return fmt.Errorf("%w: a session lasts up to %s", ErrInvalid, maxSession)
+		return fmt.Errorf("%w: a session lasts up to 30 days (720h)", ErrInvalid)
 	}
 
 	for i, g := range a.Grants {

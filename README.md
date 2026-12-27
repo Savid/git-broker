@@ -164,6 +164,12 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
 container does waits for you to approve an `extend`, reading and signing too. A
 no holds for an hour. To undo it sooner, revoke the session and lift that limit.
 
+It can be up to `720h`, 30 days, for an agent that nobody watches. The end of a
+session is when git-broker asks you whether the account is still needed, so with
+a long one a forgotten container, or a copied login, keeps the account's
+standing access for that much longer. Approvals still end after a day at most,
+and you can revoke the session at any time.
+
 **Keep the container's login file as safe as a password.** It works from any
 machine and gives the account's standing access, signing included. A token it
 fetched, and anything you approved, works only on the machine that asked. If the

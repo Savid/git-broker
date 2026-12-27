@@ -19,7 +19,7 @@ func (s *ProblemStatusCode) Error() string {
 // Ref: #/components/schemas/Account
 type Account struct {
 	Name string `json:"name"`
-	// How long a session lasts before it has to be extended.
+	// How long a session lasts before it has to be extended. At most 720h, which is 30 days.
 	Session string  `json:"session"`
 	Grants  []Grant `json:"grants"`
 	// The public SSH key this account's commits are signed with. Empty if its file is missing. Then delete
