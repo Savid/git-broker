@@ -3,6 +3,7 @@ package changes_test
 import (
 	"bytes"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -65,7 +66,7 @@ func TestFetchThroughProxy(t *testing.T) {
 			refusal.Store(status)
 			asked.Store(0)
 
-			r := changes.NewReader(t.TempDir(), tc.proxy)
+			r := changes.NewReader(t.Context(), slog.New(slog.DiscardHandler), t.TempDir(), 0, tc.proxy)
 			_, diff, _, readErr := r.Read(t.Context(), "a", "http://github.invalid/savid/a", "real", []changes.Update{{Old: none, New: id, Ref: "refs/heads/x"}}, bytes.NewReader(pack))
 
 			r.Close()
@@ -99,7 +100,7 @@ func TestProxyLoginIsNotLogged(t *testing.T) {
 		{Scheme: "http", User: url.UserPassword("p@ss\n", ""), Host: "127.0.0.1:1"},
 		{Scheme: "http", User: url.User("p@ss\n"), Host: "nosuch.invalid:1"},
 	} {
-		r := changes.NewReader(t.TempDir(), http.ProxyURL(&address))
+		r := changes.NewReader(t.Context(), slog.New(slog.DiscardHandler), t.TempDir(), 0, http.ProxyURL(&address))
 		_, _, _, err := r.Read(t.Context(), "a", "https://github.invalid/savid/a", "real", []changes.Update{{Old: none, New: id, Ref: "refs/heads/x"}}, bytes.NewReader(pack))
 
 		r.Close()
@@ -123,7 +124,7 @@ func TestProxyWithoutPort(t *testing.T) {
 	id, pack := commit(t, map[string][]byte{"f": []byte("x\n")})
 
 	for scheme, port := range map[string]string{"http": "80", "https": "443", "socks5": "1080"} {
-		r := changes.NewReader(t.TempDir(), http.ProxyURL(&url.URL{Scheme: scheme, Host: "nosuch.invalid"}))
+		r := changes.NewReader(t.Context(), slog.New(slog.DiscardHandler), t.TempDir(), 0, http.ProxyURL(&url.URL{Scheme: scheme, Host: "nosuch.invalid"}))
 		by, err := changes.Through(r, "https://github.invalid/savid/a")
 
 		_, _, _, readErr := r.Read(t.Context(), "a", "https://github.invalid/savid/a", "real", []changes.Update{{Old: none, New: id, Ref: "refs/heads/x"}}, bytes.NewReader(pack))

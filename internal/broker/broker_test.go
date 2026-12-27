@@ -309,11 +309,12 @@ func TestLogNamesWhatDecided(t *testing.T) {
 	verdict(t, b, agent, push("y"))
 	verdict(t, b, agent, []policy.Need{{Action: policy.CI, Repo: repo}})
 
-	events, err := b.Events(t.Context(), 0, broker.EventFilter{Types: []broker.EventType{broker.RequestAllowed, broker.RequestRefused}}, 10)
+	page, err := b.ReadLog(t.Context(), 0, broker.EventFilter{Types: []broker.EventType{broker.RequestAllowed, broker.RequestRefused}}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	events := page.Events
 	if len(events) != 2 || events[0].Approval != id || events[1].Type != broker.RequestRefused || events[1].Reason == "" {
 		t.Errorf("logged %+v", events)
 	}
@@ -358,7 +359,7 @@ func TestReopening(t *testing.T) {
 		t.Errorf("read a grant it does not understand: %+v", a)
 	}
 
-	if _, err = raw.ExecContext(t.Context(), "PRAGMA user_version = 3"); err != nil {
+	if _, err = raw.ExecContext(t.Context(), "PRAGMA user_version = 4"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -589,7 +590,7 @@ func TestExtensionSaysHowLong(t *testing.T) {
 
 	want("") // nothing waits any more
 
-	events, err := b.Events(t.Context(), 0, broker.EventFilter{Types: []broker.EventType{
+	page, err := b.ReadLog(t.Context(), 0, broker.EventFilter{Types: []broker.EventType{
 		broker.ApprovalRequested, broker.SessionExtended, broker.AccountCreated, broker.AccountChanged,
 	}}, 10)
 	if err != nil {
@@ -597,7 +598,7 @@ func TestExtensionSaysHowLong(t *testing.T) {
 	}
 
 	var got []string
-	for _, e := range events {
+	for _, e := range page.Events {
 		got = append(got, string(e.Type)+" "+e.Reason)
 	}
 
@@ -608,7 +609,7 @@ func TestExtensionSaysHowLong(t *testing.T) {
 		t.Errorf("logged %q", got)
 	}
 
-	if end := events[len(events)-1].Until; end == nil || !end.Equal(c.now.Add(720*time.Hour)) {
+	if end := page.Events[len(page.Events)-1].Until; end == nil || !end.Equal(c.now.Add(720*time.Hour)) {
 		t.Errorf("extended until %v", end)
 	}
 }

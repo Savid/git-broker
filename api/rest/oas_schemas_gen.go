@@ -300,7 +300,8 @@ type Approval struct {
 	// For `extend` while it waits: how long the session goes on after a yes, which is the account's
 	// session length.
 	ExtendsBy OptString `json:"extendsBy"`
-	// What a push or a merge would change, worked out by git-broker from the commits themselves.
+	// What a push or a merge would change, worked out by git-broker from the commits themselves. Long
+	// lists of files are cut, which `note` says. Once the approval has ended, the lists are empty.
 	Changes []Change `json:"changes"`
 	// The API call that waits, if it is one, or with `sign` as its method the commit or tag to sign.
 	Request OptApprovalRequest `json:"request"`
@@ -504,7 +505,7 @@ func (s *Approval) SetUntil(val OptDateTime) {
 type ApprovalRequest struct {
 	Method string `json:"method"`
 	Path   string `json:"path"`
-	// What it sends, cut if it is long.
+	// What it sends, cut if it is long. Missing once the approval has ended.
 	Body OptString `json:"body"`
 }
 
@@ -762,6 +763,8 @@ type Event struct {
 	Limit    OptString `json:"limit"`
 	Request  OptInt64  `json:"request"`
 	Needs    []Need    `json:"needs"`
+	// How many more needs there were than fit in an event. A long name in `needs` ends in `[cut]`.
+	NeedsOmitted OptInt `json:"needsOmitted"`
 	// An account's grants after it was created or changed.
 	Grants []Grant   `json:"grants"`
 	Reason OptString `json:"reason"`
@@ -828,6 +831,11 @@ func (s *Event) GetRequest() OptInt64 {
 // GetNeeds returns the value of Needs.
 func (s *Event) GetNeeds() []Need {
 	return s.Needs
+}
+
+// GetNeedsOmitted returns the value of NeedsOmitted.
+func (s *Event) GetNeedsOmitted() OptInt {
+	return s.NeedsOmitted
 }
 
 // GetGrants returns the value of Grants.
@@ -910,6 +918,11 @@ func (s *Event) SetNeeds(val []Need) {
 	s.Needs = val
 }
 
+// SetNeedsOmitted sets the value of NeedsOmitted.
+func (s *Event) SetNeedsOmitted(val OptInt) {
+	s.NeedsOmitted = val
+}
+
 // SetGrants sets the value of Grants.
 func (s *Event) SetGrants(val []Grant) {
 	s.Grants = val
@@ -953,6 +966,9 @@ func (s *Event) SetUntil(val OptDateTime) {
 //   - `login.created`, `login.deleted`: a management login. `by` is its name.
 //   - `login.refused`: a management login was used from another machine than its own.
 //   - `stream.ready`: only in the stream, never in the log.
+//   - `stream.missed`: only in the stream. Events after this ID were removed from the log before you
+//     read them. Some of them may not have been of the types and accounts you asked for. `reason` says
+//     up to which ID.
 //
 // Ref: #/components/schemas/EventType
 type EventType string
@@ -984,6 +1000,7 @@ const (
 	EventTypeLoginDeleted      EventType = "login.deleted"
 	EventTypeLoginRefused      EventType = "login.refused"
 	EventTypeStreamReady       EventType = "stream.ready"
+	EventTypeStreamMissed      EventType = "stream.missed"
 )
 
 // AllValues returns all EventType values.
@@ -1015,6 +1032,7 @@ func (EventType) AllValues() []EventType {
 		EventTypeLoginDeleted,
 		EventTypeLoginRefused,
 		EventTypeStreamReady,
+		EventTypeStreamMissed,
 	}
 }
 
@@ -1072,6 +1090,8 @@ func (s EventType) MarshalText() ([]byte, error) {
 	case EventTypeLoginRefused:
 		return []byte(s), nil
 	case EventTypeStreamReady:
+		return []byte(s), nil
+	case EventTypeStreamMissed:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -1158,6 +1178,9 @@ func (s *EventType) UnmarshalText(data []byte) error {
 		return nil
 	case EventTypeStreamReady:
 		*s = EventTypeStreamReady
+		return nil
+	case EventTypeStreamMissed:
+		*s = EventTypeStreamMissed
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -1428,12 +1451,38 @@ func (s *ListApprovalsOK) SetApprovals(val []Approval) {
 }
 
 type ListEventsOK struct {
-	Events []Event `json:"events"`
+	// How far the log was read. It can be higher than the last event's ID, or come without any events,
+	// because `type` and `account` left some out.
+	ReadTo int64 `json:"readTo"`
+	// The newest event that was removed from the log, or 0. Some older ones can still be there, because
+	// they were kept for longer.
+	PrunedThrough int64   `json:"prunedThrough"`
+	Events        []Event `json:"events"`
+}
+
+// GetReadTo returns the value of ReadTo.
+func (s *ListEventsOK) GetReadTo() int64 {
+	return s.ReadTo
+}
+
+// GetPrunedThrough returns the value of PrunedThrough.
+func (s *ListEventsOK) GetPrunedThrough() int64 {
+	return s.PrunedThrough
 }
 
 // GetEvents returns the value of Events.
 func (s *ListEventsOK) GetEvents() []Event {
 	return s.Events
+}
+
+// SetReadTo sets the value of ReadTo.
+func (s *ListEventsOK) SetReadTo(val int64) {
+	s.ReadTo = val
+}
+
+// SetPrunedThrough sets the value of PrunedThrough.
+func (s *ListEventsOK) SetPrunedThrough(val int64) {
+	s.PrunedThrough = val
 }
 
 // SetEvents sets the value of Events.

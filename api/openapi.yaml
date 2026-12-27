@@ -458,9 +458,10 @@ paths:
       summary: Read the log
       description: >-
         Needs the `events` right. Oldest first, 100 at a time unless `limit`
-        says otherwise. To read on, pass the last event's ID as `after`. An
-        `after` past the newest event gets a 409: the log was restored from a
-        backup.
+        says otherwise. To read on, pass `readTo` as `after`. An `after` past
+        the newest event gets a 409: the log was restored from a backup. The
+        oldest events are removed after a while: if `prunedThrough`
+        is higher than your `after`, you may have missed some.
       security:
         - login: [events]
       parameters:
@@ -481,8 +482,22 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [events]
+                required: [events, readTo, prunedThrough]
                 properties:
+                  readTo:
+                    type: integer
+                    format: int64
+                    description: >-
+                      How far the log was read. It can be higher than the last
+                      event's ID, or come without any events, because `type` and
+                      `account` left some out.
+                  prunedThrough:
+                    type: integer
+                    format: int64
+                    description: >-
+                      The newest event that was removed from the log, or 0.
+                      Some older ones can still be there, because they were
+                      kept for longer.
                   events:
                     type: array
                     items:
@@ -501,6 +516,12 @@ paths:
         either, the stream starts with what happens next. An ID past the newest
         event gets a 409: the log was restored from a backup, and IDs are used
         again. Then read it again from 0.
+
+
+        The oldest events are removed after a while. If that happened to events
+        after the ID you gave, or before you got to them, `stream.missed` says
+        so, and the stream goes on with those that are left. Look at the
+        approvals, limits and sessions then, instead of relying on the log.
 
 
         The first event is always `stream.ready`, whose ID is where the stream
@@ -868,7 +889,8 @@ components:
           type: array
           description: >-
             What a push or a merge would change, worked out by git-broker from
-            the commits themselves.
+            the commits themselves. Long lists of files are cut, which `note`
+            says. Once the approval has ended, the lists are empty.
           items:
             $ref: '#/components/schemas/Change'
         request:
@@ -884,7 +906,7 @@ components:
               type: string
             body:
               type: string
-              description: What it sends, cut if it is long.
+              description: What it sends, cut if it is long. Missing once the approval has ended.
         note:
           type: string
           description: What git-broker could not work out. Treat it as a warning.
@@ -1077,6 +1099,11 @@ components:
         than its own.
 
         - `stream.ready`: only in the stream, never in the log.
+
+        - `stream.missed`: only in the stream. Events after this ID were
+        removed from the log before you read them. Some of them may not have
+        been of the types and accounts you asked for. `reason` says up to
+        which ID.
       enum:
         - request.allowed
         - request.refused
@@ -1104,6 +1131,7 @@ components:
         - login.deleted
         - login.refused
         - stream.ready
+        - stream.missed
     Event:
       type: object
       description: >-
@@ -1146,6 +1174,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Need'
+        needsOmitted:
+          type: integer
+          description: >-
+            How many more needs there were than fit in an event. A long name in
+            `needs` ends in `[cut]`.
         grants:
           type: array
           description: An account's grants after it was created or changed.

@@ -5,9 +5,11 @@ import (
 	"time"
 )
 
-// Run announces what has run out, until ctx ends. Decisions do not depend on
+// Run announces what has run out and keeps the log short, until ctx ends. Decisions do not depend on
 // it: they compare times themselves.
 func (b *Broker) Run(ctx context.Context) {
+	go b.keepShort(ctx)
+
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 

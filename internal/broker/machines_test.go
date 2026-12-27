@@ -67,12 +67,12 @@ func dead(t *testing.T, b *broker.Broker, c broker.Client) {
 func logged(t *testing.T, b *broker.Broker, kind broker.EventType) []broker.Event {
 	t.Helper()
 
-	events, err := b.Events(t.Context(), 0, broker.EventFilter{Types: []broker.EventType{kind}}, 1000)
+	page, err := b.ReadLog(t.Context(), 0, broker.EventFilter{Types: []broker.EventType{kind}}, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	return events
+	return page.Events
 }
 
 func TestOneMachineByDefault(t *testing.T) {
@@ -414,7 +414,7 @@ func TestVersion1(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err = raw.ExecContext(t.Context(), `ALTER TABLE accounts DROP COLUMN machines;
+	if _, err = raw.ExecContext(t.Context(), `DROP TABLE pruning; DROP INDEX events_by_time; ALTER TABLE accounts DROP COLUMN machines;
 		ALTER TABLE sessions DROP COLUMN held_until; PRAGMA user_version = 1`); err != nil {
 		t.Fatal(err)
 	}

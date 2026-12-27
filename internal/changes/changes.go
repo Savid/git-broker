@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -63,24 +64,35 @@ type Proxy func(*http.Request) (*url.URL, error)
 // Reader keeps a bare copy of each repo it is asked about, because an upload
 // holds only what the server does not have yet.
 type Reader struct {
+	log   *slog.Logger
 	dir   string
+	max   int64
 	proxy Proxy
 	stop  chan struct{}
 
-	mu      sync.Mutex
-	copies  map[string]chan struct{} // held by the one fetch into a copy
-	fetches sync.WaitGroup
+	mu       sync.Mutex
+	copies   map[string]*heldCopy // those in use, by path
+	fetches  sync.WaitGroup
+	trimming sync.Mutex
 }
 
+// asidePrefix starts the names of what is in dir only for a moment.
+const asidePrefix = "push-"
+
 // NewReader returns a reader that keeps its copies in dir, which nothing else
-// uses. It removes what a crash left there. proxy can be nil.
-func NewReader(dir string, proxy Proxy) *Reader {
-	left, _ := filepath.Glob(filepath.Join(dir, "push-*"))
+// uses, and removes the least recently used ones when they take more than
+// maxBytes. Zero keeps them all. It removes what a crash left there. proxy can
+// be nil.
+func NewReader(ctx context.Context, log *slog.Logger, dir string, maxBytes int64, proxy Proxy) *Reader {
+	left, _ := filepath.Glob(filepath.Join(dir, asidePrefix+"*"))
 	for _, path := range left {
 		_ = os.RemoveAll(path)
 	}
 
-	return &Reader{dir: dir, proxy: proxy, stop: make(chan struct{}), copies: map[string]chan struct{}{}}
+	r := &Reader{log: log, dir: dir, max: maxBytes, proxy: proxy, stop: make(chan struct{}), copies: map[string]*heldCopy{}}
+	r.fetches.Go(func() { r.trim(ctx) }) // the maximum may be lower than it was
+
+	return r
 }
 
 // Close stops the fetches that are still running. Read must not be called
@@ -98,7 +110,11 @@ func (r *Reader) Read(ctx context.Context, dir, url, token string, updates []Upd
 	}
 
 	bare := filepath.Join(r.dir, filepath.FromSlash(dir))
-	if err = r.refresh(ctx, bare, url, token); err != nil {
+
+	c := r.take(bare)
+	defer r.leave(bare)
+
+	if err = r.refresh(ctx, c, bare, url, token); err != nil {
 		if ctx.Err() != nil {
 			return nil, "", "", failure{"the first copy of the repo is still being fetched", err}
 		}
@@ -107,7 +123,7 @@ func (r *Reader) Read(ctx context.Context, dir, url, token string, updates []Upd
 	}
 
 	// The new objects stay out of the copy.
-	aside, err := os.MkdirTemp(r.dir, "push-")
+	aside, err := os.MkdirTemp(r.dir, asidePrefix)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -169,23 +185,14 @@ func Reason(err error) string {
 
 // refresh brings a copy up to date. The fetch goes on when ctx ends, so that
 // the first push to a large repo leaves a copy for the next one.
-func (r *Reader) refresh(ctx context.Context, bare, url, token string) error {
+func (r *Reader) refresh(ctx context.Context, c *heldCopy, bare, url, token string) error {
 	through, err := r.through(ctx, url)
 	if err != nil {
 		return err
 	}
 
-	r.mu.Lock()
-
-	busy, ok := r.copies[bare]
-	if !ok {
-		busy = make(chan struct{}, 1)
-		r.copies[bare] = busy
-	}
-	r.mu.Unlock()
-
 	select {
-	case busy <- struct{}{}:
+	case c.busy <- struct{}{}:
 	case <-ctx.Done():
 		return fmt.Errorf("the copy of the repo is still being fetched: %w", ctx.Err())
 	}
@@ -200,11 +207,15 @@ func (r *Reader) refresh(ctx context.Context, bare, url, token string) error {
 		case <-fetchCtx.Done():
 		}
 	})
+
+	r.take(bare) // the fetch can go on for longer than its caller
 	r.fetches.Go(func() {
 		done <- fetch(fetchCtx, bare, url, token, through)
 
 		cancel()
-		<-busy
+		<-c.busy
+		r.leave(bare)
+		r.trim(context.WithoutCancel(ctx)) // only a fetch makes copies grow
 	})
 
 	select {
@@ -301,14 +312,23 @@ func spellings(login *url.Userinfo) *regexp.Regexp {
 	return regexp.MustCompile("(?i)" + strings.Join(list, "|"))
 }
 
+// fetch brings a copy up to date. One that fails leaves nothing behind, or a
+// repo that never gets here in time would take more room with every push.
 func fetch(ctx context.Context, bare, url, token string, by route) error {
+	err := update(ctx, bare, url, token, by)
+	if err != nil {
+		err = errors.Join(err, removeLeftovers(bare))
+	}
+
+	return err
+}
+
+func update(ctx context.Context, bare, url, token string, by route) error {
 	if err := os.MkdirAll(bare, 0o700); err != nil {
 		return err
 	}
 
-	// Nothing else works in this copy now, so a lock is from a fetch that was
-	// killed. git would refuse to go on.
-	if err := removeLocks(bare); err != nil {
+	if err := removeLeftovers(bare); err != nil {
 		return err
 	}
 
@@ -344,16 +364,37 @@ func fetch(ctx context.Context, bare, url, token string, by route) error {
 
 var headIs = regexp.MustCompile(`^ref: (refs/heads/\S+)\tHEAD`)
 
-func removeLocks(dir string) error {
+// removeLeftovers removes what a fetch that was cut off leaves in a copy: locks,
+// which git would refuse to go on with, and the objects it had received so far,
+// which git never looks at again. Nothing else may work in the copy.
+func removeLeftovers(dir string) error {
 	root, err := os.OpenRoot(dir)
+	if gone(err) {
+		return nil
+	}
+
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
 
-	return fs.WalkDir(root.FS(), ".", func(path string, _ fs.DirEntry, err error) error {
-		if err == nil && strings.HasSuffix(path, ".lock") {
-			return root.Remove(path)
+	return fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+		if gone(err) {
+			return nil
+		}
+
+		if err != nil || d.IsDir() {
+			return err
+		}
+
+		// Below refs a branch can have such a name.
+		partial := strings.HasPrefix(path, "objects/") && strings.HasPrefix(d.Name(), "tmp_")
+		if !partial && !strings.HasSuffix(path, ".lock") {
+			return nil
+		}
+
+		if err = root.Remove(path); gone(err) {
+			return nil
 		}
 
 		return err

@@ -74,6 +74,7 @@ type options struct {
 	hold      time.Duration
 	tokenLife time.Duration
 	patience  time.Duration
+	keepLog   time.Duration
 	// wrap puts something in front of the fake GitHub.
 	wrap func(http.Handler) http.Handler
 	// more are further git servers.
@@ -155,7 +156,7 @@ func newLab(t *testing.T, opt options) *lab {
 		t.Fatal(err)
 	}
 
-	if l.broker, err = broker.Open(t.Context(), log, filepath.Join(l.dir, "test.db"), broker.Options{Now: l.now, TokenLife: opt.tokenLife}); err != nil {
+	if l.broker, err = broker.Open(t.Context(), log, filepath.Join(l.dir, "test.db"), broker.Options{Now: l.now, TokenLife: opt.tokenLife, KeepLog: opt.keepLog}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -170,7 +171,7 @@ func newLab(t *testing.T, opt options) *lab {
 
 	l.manage = manage
 
-	copies := changes.NewReader(filepath.Join(l.dir, "repos"), nil)
+	copies := changes.NewReader(t.Context(), log, filepath.Join(l.dir, "repos"), 0, nil)
 	t.Cleanup(copies.Close)
 
 	gh := github.New(github.Config{

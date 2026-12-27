@@ -88,9 +88,18 @@ make demo           # git-broker, a fake GitHub and an agent's container in Dock
 - Every change goes through `Broker.write` and logs an event in the same
   transaction. Nothing is forwarded before its event is saved.
 - An event never holds a token, a key or a file's contents.
-- `schema.sql` is version 2, and `migrate` brings version 1 up to it. Every
-  change to it needs another such step. A new field in stored JSON raises the version too: an older build
-  refuses to read a grant or a limit it does not fully know.
+- Pruning (`prune.go`) is the one change without an event. It keeps what
+  explains something in force and what the owner did, and moves
+  `pruning.through`, which is how readers learn that they missed events. An
+  event that an account can cause at will, through a tool that answers it too,
+  must not count as the owner's in `byOwner`.
+- What a client sends is cut before it is stored for long (`shorten.go`), by its
+  size as JSON. Whoever approves sees all of `needs`, and `note` says what is
+  left out of the rest.
+- `schema.sql` is version 3, and `migrate` brings older ones up to it, a version
+  at a time. Every change to it needs another such step. A new field in stored
+  JSON raises the version too: an older build refuses to read a grant or a limit
+  it does not fully know.
 
 ## API
 
