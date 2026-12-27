@@ -22,7 +22,10 @@ type Session struct {
 	State    string    `json:"state"`
 	OpenedAt time.Time `json:"openedAt"`
 	Until    time.Time `json:"until"`
-	Tokens   []Token   `json:"tokens"`
+	// HeldUntil is how long the machine keeps one of its account's places if it
+	// fetches no other token. Zero if it has none, or the account has only one.
+	HeldUntil time.Time `json:"heldUntil,omitzero"`
+	Tokens    []Token   `json:"tokens"`
 }
 
 // Token is what a session works with. Its secret is not kept.
@@ -34,8 +37,9 @@ type Token struct {
 
 // Sessions lists the sessions with their working tokens.
 func (b *Broker) Sessions(ctx context.Context) ([]Session, error) {
-	rows, err := b.read.QueryContext(ctx, `SELECT s.id, s.account, s.state, s.opened_at, s.until, t.id, t.machine, t.until
-		FROM sessions s LEFT JOIN tokens t ON t.session = s.id AND t.revoked = 0 AND t.until > ?
+	rows, err := b.read.QueryContext(ctx, `SELECT s.id, s.account, s.state, s.opened_at, s.until,
+			iif(s.id != s.account AND s.held_until > ?1, s.held_until, 0), t.id, t.machine, t.until
+		FROM sessions s LEFT JOIN tokens t ON t.session = s.id AND t.revoked = 0 AND t.until > ?1
 		ORDER BY s.id, t.id`, b.opt.Now().UnixMilli())
 	if err != nil {
 		return nil, err
@@ -48,16 +52,17 @@ func (b *Broker) Sessions(ctx context.Context) ([]Session, error) {
 		var (
 			s                Session
 			opened, until    int64
+			held             int64
 			token, tokenEnds sql.NullInt64
 			machine          sql.NullString
 		)
 
-		if err = rows.Scan(&s.ID, &s.Account, &s.State, &opened, &until, &token, &machine, &tokenEnds); err != nil {
+		if err = rows.Scan(&s.ID, &s.Account, &s.State, &opened, &until, &held, &token, &machine, &tokenEnds); err != nil {
 			return nil, err
 		}
 
 		if len(list) == 0 || list[len(list)-1].ID != s.ID {
-			s.OpenedAt, s.Until, s.Tokens = fromMillis(opened), fromMillis(until), []Token{}
+			s.OpenedAt, s.Until, s.HeldUntil, s.Tokens = fromMillis(opened), fromMillis(until), fromMillis(held), []Token{}
 			list = append(list, s)
 		}
 
@@ -364,15 +369,15 @@ func (b *Broker) RevokeToken(ctx context.Context, by, id string) error {
 // RevokeSession ends a session with its tokens and approvals, and stops it
 // until the limit this sets is lifted.
 func (b *Broker) RevokeSession(ctx context.Context, by, id, why string) (Limit, error) {
-	return b.revoke(ctx, by, why, policy.Target{Kind: policy.OnSession, ID: id}, "SELECT 1 FROM sessions WHERE id = ?", "id = ?")
+	return b.revoke(ctx, by, why, policy.Target{Kind: policy.OnSession, ID: id}, "id = ?")
 }
 
 // RevokeAccount does the same for every session of an account.
 func (b *Broker) RevokeAccount(ctx context.Context, by, name, why string) (Limit, error) {
-	return b.revoke(ctx, by, why, policy.Target{Kind: policy.OnAccount, ID: name}, "SELECT 1 FROM accounts WHERE name = ?", "account = ?")
+	return b.revoke(ctx, by, why, policy.Target{Kind: policy.OnAccount, ID: name}, "account = ?")
 }
 
-func (b *Broker) revoke(ctx context.Context, by, why string, on policy.Target, exists, which string) (Limit, error) {
+func (b *Broker) revoke(ctx context.Context, by, why string, on policy.Target, which string) (Limit, error) {
 	var limit Limit
 
 	if why == "" {
@@ -380,9 +385,8 @@ func (b *Broker) revoke(ctx context.Context, by, why string, on policy.Target, e
 	}
 
 	err := b.write(ctx, func(ctx context.Context, t *tx) error {
-		var one int
-		if err := t.QueryRowContext(ctx, exists, on.ID).Scan(&one); err != nil {
-			return notFound(err, on.String())
+		if err := t.exists(ctx, on); err != nil {
+			return err
 		}
 
 		if err := t.endSessions(ctx, by, which, on.ID, why); err != nil {
@@ -423,13 +427,12 @@ func (t *tx) endSessions(ctx context.Context, by, which, arg, why string) error 
 	}
 
 	for _, c := range ending {
-		for _, change := range []string{
-			"UPDATE sessions SET state = 'revoked', held_until = 0 WHERE id = ?",
-			"UPDATE tokens SET revoked = 1 WHERE session = ?",
-		} {
-			if _, err = t.ExecContext(ctx, change, c.Session); err != nil {
-				return err
-			}
+		if _, err = t.ExecContext(ctx, "UPDATE sessions SET state = 'revoked', until = min(until, ?), held_until = 0 WHERE id = ?", t.now.UnixMilli(), c.Session); err != nil {
+			return err
+		}
+
+		if _, err = t.ExecContext(ctx, "UPDATE tokens SET revoked = 1 WHERE session = ?", c.Session); err != nil {
+			return err
 		}
 
 		if _, err = t.event(ctx, Event{Type: SessionRevoked, By: by, Reason: why}.of(c)); err != nil {

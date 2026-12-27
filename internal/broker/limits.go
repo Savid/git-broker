@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -140,7 +141,17 @@ func (t *tx) exists(ctx context.Context, on policy.Target) error {
 	case policy.OnAccount:
 		query = "SELECT 1 FROM accounts WHERE name = ?"
 	case policy.OnSession:
-		query = "SELECT 1 FROM sessions WHERE id = ?"
+		// A machine that was turned away has no session yet, and the log names
+		// it. It can be kept out before it gets a place.
+		if account, machine, ok := strings.Cut(on.ID, "@"); ok {
+			if ip, err := netip.ParseAddr(machine); machine == "" || err == nil && ip.Unmap().String() != machine {
+				return fmt.Errorf("%w: write the machine as the log does", ErrInvalid)
+			}
+
+			query, id = "SELECT 1 FROM accounts WHERE name = ? AND machines > 1", account
+		} else {
+			query = "SELECT 1 FROM sessions WHERE id = ?"
+		}
 	case policy.OnToken:
 		n, err := parseID(tokenID, on.ID)
 		if err != nil {

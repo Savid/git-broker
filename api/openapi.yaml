@@ -326,7 +326,8 @@ paths:
       summary: List sessions with their working tokens
       description: >-
         Needs the `manage` right. An account for several machines has a session
-        for each, which leaves the list 30 days after it ended.
+        for each, which leaves the list 30 days after it ended. A machine that
+        comes back after that starts a new session, if no limit stops it.
       responses:
         '200':
           description: The sessions.
@@ -349,7 +350,9 @@ paths:
       summary: End a session, its tokens and its approvals, and stop it
       description: >-
         Needs the `manage` right. The answer is the limit that keeps it
-        stopped; lift that limit to let it start again.
+        stopped; lift that limit to let it start again. A machine that has no
+        session, such as one that was turned away, can be stopped ahead as
+        `ACCOUNT@MACHINE`, if its account is for several machines.
       parameters:
         - $ref: '#/components/parameters/ID'
       requestBody:
@@ -608,7 +611,7 @@ components:
         whichever machine used the login last, and the one before stops. With
         more, each machine has a session of its own, and one too many is
         refused until another makes room. A machine keeps its place until an
-        hour after its last token ended.
+        hour after its last token would have ended, even if that was revoked.
     SessionLength:
       type: string
       description: >-
@@ -763,6 +766,15 @@ components:
         until:
           type: string
           format: date-time
+          description: When it runs out, or when it was revoked.
+        heldUntil:
+          type: string
+          format: date-time
+          description: >-
+            Only for an account for several machines, while this one counts as
+            one of them: when its place is free if it fetches no other token.
+            Every token moves this on, also in a session that ran out. To free
+            the place now, revoke the session.
         tokens:
           type: array
           items:
@@ -956,7 +968,9 @@ components:
           enum: [token, session, account, everyone]
         id:
           type: string
-          description: Missing for everyone.
+          description: >-
+            Missing for everyone. `ACCOUNT@MACHINE` for a session of an account
+            for several machines, even if that machine has none yet.
     NewLimit:
       type: object
       additionalProperties: false

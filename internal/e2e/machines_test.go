@@ -26,6 +26,21 @@ func TestSharedLogin(t *testing.T) {
 		t.Errorf("a third machine = %d %s", code, out)
 	}
 
+	// The log names the one that was turned away, and the list who has a place.
+	if e := savid.events("token.refused"); len(e) != 1 || e[0].Machine != thirdIP {
+		t.Errorf("logged %+v", e)
+	}
+
+	var list struct {
+		Sessions []struct {
+			ID        string    `json:"id"`
+			HeldUntil time.Time `json:"heldUntil"`
+		} `json:"sessions"`
+	}
+	if savid.call(http.MethodGet, "/sessions", nil, &list); len(list.Sessions) != 2 || list.Sessions[0].HeldUntil.Before(l.now()) {
+		t.Errorf("sessions %+v", list.Sessions)
+	}
+
 	one.ok("cd a && git push origin HEAD:agent/one")
 	two.ok("cd a && git push origin HEAD:agent/two")
 

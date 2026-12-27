@@ -4667,6 +4667,12 @@ func (s *Session) encodeFields(e *jx.Encoder) {
 		json.EncodeDateTime(e, s.Until)
 	}
 	{
+		if s.HeldUntil.Set {
+			e.FieldStart("heldUntil")
+			s.HeldUntil.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
 		e.FieldStart("tokens")
 		e.ArrStart()
 		for _, elem := range s.Tokens {
@@ -4676,13 +4682,14 @@ func (s *Session) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfSession = [6]string{
+var jsonFieldsNameOfSession = [7]string{
 	0: "id",
 	1: "account",
 	2: "state",
 	3: "openedAt",
 	4: "until",
-	5: "tokens",
+	5: "heldUntil",
+	6: "tokens",
 }
 
 // Decode decodes Session from json.
@@ -4752,8 +4759,18 @@ func (s *Session) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"until\"")
 			}
+		case "heldUntil":
+			if err := func() error {
+				s.HeldUntil.Reset()
+				if err := s.HeldUntil.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"heldUntil\"")
+			}
 		case "tokens":
-			requiredBitSet[0] |= 1 << 5
+			requiredBitSet[0] |= 1 << 6
 			if err := func() error {
 				s.Tokens = make([]SessionTokensItem, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -4780,7 +4797,7 @@ func (s *Session) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00111111,
+		0b01011111,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

@@ -3,8 +3,10 @@ package broker_test
 import (
 	"database/sql"
 	"errors"
+	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -439,4 +441,216 @@ func TestVersion1(t *testing.T) {
 
 	client(t, b, login, here)
 	client(t, b, login, "10.0.0.3")
+}
+
+// The machines of one account cannot bury what others ask.
+func TestQuestionsOfAnAccount(t *testing.T) {
+	t.Parallel()
+
+	b, c, login := several(t, 100)
+	first := client(t, b, login, "10.0.0.2")
+	id := raise(t, b, first, push("first"))
+	refused := 0
+
+	for m := range 20 {
+		flood := client(t, b, login, "10.0.1."+strconv.Itoa(m))
+
+		for q := range 3 {
+			_, err := b.Raise(t.Context(), flood, push(strconv.Itoa(q)), func() broker.Details { return broker.Details{} })
+			if _, ok := errors.AsType[broker.RefusedError](err); ok {
+				refused++
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if list, err := b.Approvals(t.Context(), broker.Pending, 1000); err != nil || len(list) != 20 || refused != 41 {
+		t.Errorf("%d wait and %d were refused, %v", len(list), refused, err)
+	}
+
+	// One that waits is still found, and other accounts can ask.
+	if again := raise(t, b, first, push("first")); again != id {
+		t.Errorf("asked again as %s, not %s", again, id)
+	}
+
+	other := account()
+	other.Name = "other"
+
+	_, otherLogin, err := b.CreateAccount(t.Context(), "savid", other)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raise(t, b, client(t, b, otherLogin, "10.0.0.9"), push("x"))
+
+	// Questions that nobody answered no longer count.
+	c.now = c.now.Add(time.Hour)
+
+	raise(t, b, client(t, b, login, "10.0.1.19"), push("later"))
+}
+
+// A no is for the machine that asked.
+func TestNoIsForOneMachine(t *testing.T) {
+	t.Parallel()
+
+	b, _, login := several(t, 2)
+	one, two := client(t, b, login, "10.0.0.2"), client(t, b, login, "10.0.0.3")
+
+	if _, err := b.AnswerApproval(t.Context(), "savid", raise(t, b, one, push("x")), broker.Answer{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := b.Raise(t.Context(), one, push("x"), func() broker.Details { return broker.Details{} }); err == nil {
+		t.Error("asked again after a no")
+	}
+
+	raise(t, b, two, push("x"))
+}
+
+// A machine that was turned away can be kept out before it gets in.
+func TestStoppedAhead(t *testing.T) {
+	t.Parallel()
+
+	b, c, login := several(t, 2)
+	client(t, b, login, "10.0.0.2")
+	client(t, b, login, "10.0.0.3")
+	turnedAway(t, b, login, "10.0.0.66", "in use on 2 machines")
+
+	stranger := logged(t, b, broker.TokenRefused)[0].Session
+	if _, err := b.RevokeSession(t.Context(), "savid", stranger, "who is this"); err != nil {
+		t.Fatal(err)
+	}
+
+	narrow := broker.Limit{On: policy.Target{Kind: policy.OnSession, ID: "agent@fd7a::9"}, Only: policy.Scope{Can: []policy.Action{policy.Sign}}}
+	if _, err := b.SetLimit(t.Context(), narrow); err != nil {
+		t.Fatal(err)
+	}
+
+	c.now = c.now.Add(3 * time.Hour)
+
+	turnedAway(t, b, login, "10.0.0.66", "who is this")
+
+	if got := verdict(t, b, client(t, b, login, "fd7a::9"), read); got != policy.Refuse {
+		t.Errorf("with a limit set ahead: verdict %d", got)
+	}
+
+	// Names that no machine can have are still caught.
+	single := account()
+	single.Name = "single"
+
+	if _, _, err := b.CreateAccount(t.Context(), "savid", single); err != nil {
+		t.Fatal(err)
+	}
+
+	for id, want := range map[string]error{
+		"agen@10.0.0.66": broker.ErrNotFound, "single@10.0.0.66": broker.ErrNotFound, "agent": broker.ErrNotFound,
+		"agent@": broker.ErrInvalid, "agent@FD7A::9": broker.ErrInvalid, "agent@fd7a:0::9": broker.ErrInvalid, "agent@::ffff:10.0.0.66": broker.ErrInvalid,
+	} {
+		if _, err := b.RevokeSession(t.Context(), "savid", id, ""); !errors.Is(err, want) {
+			t.Errorf("revoking %s: %v, want %v", id, err, want)
+		}
+	}
+}
+
+// The owner sees who has a place, and until when, whatever became of the
+// session or its token.
+func TestWhoHasAPlace(t *testing.T) {
+	t.Parallel()
+
+	b, c, login := several(t, 2)
+	places := func() map[string]time.Time {
+		list, err := b.Sessions(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := map[string]time.Time{}
+
+		for _, s := range list {
+			if !s.HeldUntil.IsZero() {
+				out[s.ID] = s.HeldUntil
+			}
+		}
+
+		return out
+	}
+
+	one := client(t, b, login, "10.0.0.2")
+	client(t, b, login, "10.0.0.3")
+
+	want := map[string]time.Time{"agent@10.0.0.2": c.now.Add(2 * time.Hour), "agent@10.0.0.3": c.now.Add(2 * time.Hour)}
+	if got := places(); !maps.Equal(got, want) {
+		t.Errorf("places %v, want %v", got, want)
+	}
+
+	// Without its token it still has the place.
+	if err := b.RevokeToken(t.Context(), "savid", one.Token); err != nil {
+		t.Fatal(err)
+	}
+
+	c.now = c.now.Add(119 * time.Minute)
+
+	if got := places(); !maps.Equal(got, want) {
+		t.Errorf("later: places %v, want %v", got, want)
+	}
+
+	turnedAway(t, b, login, "10.0.0.4", "in use on 2 machines")
+
+	c.now = c.now.Add(time.Minute)
+
+	if got := places(); len(got) > 0 {
+		t.Errorf("after two hours: places %v", got)
+	}
+
+	// A session that ran out keeps its place as long as it is used.
+	c.now = c.now.Add(11 * time.Hour)
+	client(t, b, login, "10.0.0.2")
+
+	if got := places(); len(got) != 1 || !got["agent@10.0.0.2"].Equal(c.now.Add(2*time.Hour)) {
+		t.Errorf("after the session ran out: places %v", got)
+	}
+
+	if _, err := b.RevokeSession(t.Context(), "savid", "agent@10.0.0.2", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := places(); len(got) > 0 {
+		t.Errorf("after revoking: places %v", got)
+	}
+}
+
+// A revoked session ends then, not when it would have run out.
+func TestRevokedSessionLeavesTheList(t *testing.T) {
+	t.Parallel()
+
+	b, c, login := several(t, 2)
+	a := account()
+	a.Machines, a.Session = 2, 720*time.Hour
+
+	if _, err := b.UpdateAccount(t.Context(), "savid", a); err != nil {
+		t.Fatal(err)
+	}
+
+	one := client(t, b, login, "10.0.0.2")
+	if _, err := b.RevokeSession(t.Context(), "savid", one.Session, "enough"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []int{1, 0} { // after 29 days, and after 30
+		c.now = c.now.Add(24 * time.Hour)
+		if want == 1 {
+			c.now = c.now.Add(28 * 24 * time.Hour)
+		}
+
+		if err := b.Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		if list, err := b.Sessions(t.Context()); err != nil || len(list) != want {
+			t.Errorf("%s after it was revoked: %+v, %v", c.now, list, err)
+		}
+	}
+
+	turnedAway(t, b, login, "10.0.0.2", "enough")
 }

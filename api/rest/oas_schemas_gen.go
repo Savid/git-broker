@@ -2484,12 +2484,17 @@ func (s *Scope) SetBranches(val []string) {
 // Ref: #/components/schemas/Session
 type Session struct {
 	// The account's name, or `ACCOUNT@MACHINE` if the account is for several machines.
-	ID       string              `json:"id"`
-	Account  string              `json:"account"`
-	State    SessionState        `json:"state"`
-	OpenedAt time.Time           `json:"openedAt"`
-	Until    time.Time           `json:"until"`
-	Tokens   []SessionTokensItem `json:"tokens"`
+	ID       string       `json:"id"`
+	Account  string       `json:"account"`
+	State    SessionState `json:"state"`
+	OpenedAt time.Time    `json:"openedAt"`
+	// When it runs out, or when it was revoked.
+	Until time.Time `json:"until"`
+	// Only for an account for several machines, while this one counts as one of them: when its place is
+	// free if it fetches no other token. Every token moves this on, also in a session that ran out. To
+	// free the place now, revoke the session.
+	HeldUntil OptDateTime         `json:"heldUntil"`
+	Tokens    []SessionTokensItem `json:"tokens"`
 }
 
 // GetID returns the value of ID.
@@ -2515,6 +2520,11 @@ func (s *Session) GetOpenedAt() time.Time {
 // GetUntil returns the value of Until.
 func (s *Session) GetUntil() time.Time {
 	return s.Until
+}
+
+// GetHeldUntil returns the value of HeldUntil.
+func (s *Session) GetHeldUntil() OptDateTime {
+	return s.HeldUntil
 }
 
 // GetTokens returns the value of Tokens.
@@ -2545,6 +2555,11 @@ func (s *Session) SetOpenedAt(val time.Time) {
 // SetUntil sets the value of Until.
 func (s *Session) SetUntil(val time.Time) {
 	s.Until = val
+}
+
+// SetHeldUntil sets the value of HeldUntil.
+func (s *Session) SetHeldUntil(val OptDateTime) {
+	s.HeldUntil = val
 }
 
 // SetTokens sets the value of Tokens.
@@ -2718,7 +2733,8 @@ func (s *StreamEventsOKEvent) SetRetry(val OptInt) {
 // Ref: #/components/schemas/Target
 type Target struct {
 	Kind TargetKind `json:"kind"`
-	// Missing for everyone.
+	// Missing for everyone. `ACCOUNT@MACHINE` for a session of an account for several machines, even if
+	// that machine has none yet.
 	ID OptString `json:"id"`
 }
 

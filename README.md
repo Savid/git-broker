@@ -197,19 +197,31 @@ above.
 - **Each machine has its own session**, called `ACCOUNT@MACHINE`. It runs out, is
   extended, limited and revoked by itself, and what you approve for one machine
   does not count on another. Limits on the account, and revoking it, still cover
-  all of them.
+  all of them. A no counts for one machine too: another can ask you the same.
+- **An address that was used before continues its old session**, with whatever is
+  left of its time, its approvals and its limits. A new sandbox can so find the
+  last one's extra access, or a session that ran out. Give sandboxes addresses
+  that are not used again, or a Tailscale device each, and approve for minutes
+  rather than hours.
 - **One machine too many is refused**, and the log says `token.refused`. The
-  others keep their places. A machine loses its place an hour after its last
-  token ended, so up to two hours after it was last used. Allow for the sandboxes
-  that ended in that time.
-- **A revoked machine stays out** until you lift the limit on its session, and
-  its place is free. A sandbox that comes back under another address, or as
-  another Tailscale device, is another machine: to shut out whoever has the
-  login, replace the login or revoke the account.
-- **A copied login is harder to notice.** It takes a free place and stops nobody,
-  so there is no `token.moved`, only a `session.opened` from a machine you don't
-  know. Every new machine also starts a full session without asking. Set
+  others keep their places. A machine keeps its place until an hour after its
+  last token would have ended, also if you revoked that token: up to two hours
+  after it was last used. Allow for the sandboxes that ended in that time.
+  `GET /api/v1/sessions` shows who has a place, as `heldUntil`.
+- **A copied login is harder to notice, and can shut your machines out.** There is
+  no `token.moved`, only a `session.opened` from a machine you don't know. It
+  takes free places and keeps them for as long as it goes on fetching tokens, and
+  then your own are turned away. Replacing the login frees every place and stops
+  the copy. Every new machine also starts a full session without asking. Set
   `machines` no higher than you need, and give such an account few grants.
+- **A revoked machine stays out** until you lift the limit on its session, and
+  its place is free. You can revoke one that was turned away as well, under the
+  name in the log. A no to extending a session is less: the machine can ask again
+  after an hour, and 30 days after its session ended it starts a new one. A
+  sandbox that comes back under another address, or as another Tailscale device,
+  is another machine: to shut out whoever has the login, replace the login or
+  revoke the account.
+- All machines of an account together can have 20 requests waiting for you.
 - Lowering the number, or going from one to several or back, ends the account's
   sessions, and its machines start again.
 

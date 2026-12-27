@@ -20,6 +20,9 @@ const (
 	askAgain = time.Hour
 	// maxAsks is how many requests one session can have waiting.
 	maxAsks = 3
+	// maxAccountAsks is how many all sessions of an account can have waiting,
+	// so that one with many machines cannot bury the questions of others.
+	maxAccountAsks = 20
 	// maxApproval is the longest an approval lasts.
 	maxApproval = 24 * time.Hour
 )
@@ -211,7 +214,13 @@ func asked(ctx context.Context, q querier, c Client, needs []policy.Need, now ti
 		return "", RefusedError{fmt.Sprintf("this session already has %d requests waiting for approval", open)}
 	}
 
-	return "", nil
+	err = q.QueryRowContext(ctx, `SELECT count(*) FROM approvals WHERE status = 'pending' AND expires_at > ?
+		AND session IN (SELECT id FROM sessions WHERE account = ?)`, now.UnixMilli(), c.Account).Scan(&open)
+	if err == nil && open >= maxAccountAsks {
+		err = RefusedError{fmt.Sprintf("the machines of account %s already have %d requests waiting for approval", c.Account, open)}
+	}
+
+	return "", err
 }
 
 // Raise asks for approval and returns the question's ID. The same question is

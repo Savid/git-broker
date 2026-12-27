@@ -1579,7 +1579,8 @@ func (s *Server) handleListLimitsRequest(args [0]string, argsEscaped bool, w htt
 // handleListSessionsRequest handles listSessions operation.
 //
 // Needs the `manage` right. An account for several machines has a session for each, which leaves the
-// list 30 days after it ended.
+// list 30 days after it ended. A machine that comes back after that starts a new session, if no limit
+// stops it.
 //
 // GET /api/v1/sessions
 func (s *Server) handleListSessionsRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
@@ -2167,7 +2168,8 @@ func (s *Server) handleRevokeApprovalRequest(args [1]string, argsEscaped bool, w
 // handleRevokeSessionRequest handles revokeSession operation.
 //
 // Needs the `manage` right. The answer is the limit that keeps it stopped; lift that limit to let it
-// start again.
+// start again. A machine that has no session, such as one that was turned away, can be stopped ahead
+// as `ACCOUNT@MACHINE`, if its account is for several machines.
 //
 // POST /api/v1/sessions/{id}/revoke
 func (s *Server) handleRevokeSessionRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
