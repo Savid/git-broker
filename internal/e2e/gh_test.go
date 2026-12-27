@@ -207,3 +207,71 @@ func TestRawRequests(t *testing.T) {
 		}
 	}
 }
+
+// Read as a form, a body can hold a second query that nobody checked. GitHub
+// is told that it is the JSON it was read as, whatever the client says.
+func TestBodiesAreSentAsJSON(t *testing.T) {
+	t.Parallel()
+
+	l := newLab(t, options{hold: 50 * time.Millisecond})
+	savid := l.admin()
+	c := l.container(agentIP, savid.account("container", "12h", grants()))
+	token := strings.TrimSpace(c.ok("git-broker token"))
+
+	const form = "application/x-www-form-urlencoded"
+
+	l.github.AddPull("savid/a", "t", "main", "")
+
+	calls := map[string]string{
+		"/graphql":              `{"query":"mutation($i:AddCommentInput!){addComment(input:$i){clientMutationId}}","variables":{"i":{"subjectId":"PR_savid/a_1","body":"&query=mutation{deleteRef}&"}}}`,
+		"/repos/savid/a/issues": `{"title":"&title=x&"}`,
+	}
+
+	for target, body := range calls {
+		for _, header := range []http.Header{
+			{"Content-Type": {form}},
+			{"Content-Type": {"application/json", form}},
+			{"Content-Type": {form, "application/json"}},
+			{"Content-Type": {"", form}},
+			{"Content-Type": {form + "/"}},
+			{"Content-Type": {"application/json; charset=utf-7"}},
+			{"Content-Encoding": {"gzip"}},
+			{"Content-Encoding": {"", "gzip"}},
+		} {
+			if _, out := l.raw(l.gateway, agentIP, http.MethodPost, target, token, header, body); !strings.Contains(out, "git-broker: ") {
+				t.Errorf("%s with %v = %s", target, header, out)
+			}
+		}
+	}
+
+	if n := len(l.github.Requests()); n != 0 {
+		t.Fatalf("%d of them reached GitHub", n)
+	}
+
+	// gh sends each of these.
+	for _, types := range [][]string{{}, {"application/json"}, {"application/json; charset=utf-8"}} {
+		for target, body := range calls {
+			if code, out := l.raw(l.gateway, agentIP, http.MethodPost, target, token, http.Header{"Content-Type": types}, body); code/100 != 2 || strings.Contains(out, "git-broker: ") {
+				t.Errorf("%s as %q = %d %s", target, types, code, out)
+			}
+		}
+	}
+
+	checked := 0
+
+	for _, r := range l.github.Requests() {
+		if !strings.Contains(r.Body, "title=x") && !strings.Contains(r.Body, "deleteRef") {
+			continue // git-broker's own question about an ID
+		}
+
+		checked++
+
+		if got := r.Header["Content-Type"]; len(got) != 1 || got[0] != "application/json; charset=utf-8" || r.Header["Content-Encoding"] != nil {
+			t.Errorf("%s went out as %q", r.Path, got)
+		}
+	}
+
+	if checked != 6 {
+		t.Errorf("GitHub got %d of 6 calls", checked)
+	}
+}

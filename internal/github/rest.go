@@ -430,13 +430,34 @@ func readFirst(r *http.Request, repo string, mayRead MayRead) error {
 	return err
 }
 
+// PlainJSON refuses an API call whose headers say that its body is anything but
+// JSON as it is. gh says so, or sends no type.
+func PlainJSON(r *http.Request) error {
+	if encoded(r) {
+		return refuse("a compressed request cannot be checked")
+	}
+
+	for _, v := range r.Header.Values("Content-Type") {
+		kind, params, err := mime.ParseMediaType(v)
+		if charset, ok := params["charset"]; ok && strings.EqualFold(charset, "utf-8") {
+			delete(params, "charset")
+		}
+
+		if err != nil || kind != "application/json" || len(params) > 0 {
+			return refuse("API calls have to be JSON")
+		}
+	}
+
+	return nil
+}
+
 // readBody reads a JSON body and encodes it again, so that GitHub cannot read
 // it differently.
 func (c *Call) readBody(r *http.Request, limit int) (any, error) {
 	c.Body = []byte{}
 
-	if encoded(r) {
-		return nil, refuse("the request could not be read")
+	if err := PlainJSON(r); err != nil {
+		return nil, err
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
@@ -452,12 +473,6 @@ func (c *Call) readBody(r *http.Request, limit int) (any, error) {
 
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, nil //nolint:nilnil // no body is not an error
-	}
-
-	for _, v := range r.Header.Values("Content-Type") {
-		if kind, _, typeErr := mime.ParseMediaType(v); typeErr != nil || kind != "application/json" {
-			return nil, refuse("API writes have to be JSON")
-		}
 	}
 
 	body, err := decodeJSON(raw)
