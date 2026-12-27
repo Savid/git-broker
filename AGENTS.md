@@ -38,6 +38,7 @@ make demo           # git-broker, a fake GitHub and an agent's container in Dock
 | `internal/server` | The management API |
 | `internal/broker` | Accounts, sessions, tokens, limits, approvals, logins and the log, in SQLite |
 | `internal/changes` | What a waiting push would change |
+| `internal/visible` | Showing characters that would hide or rewrite text |
 | `internal/machine` | Which machine a request comes from |
 | `internal/signing` | Signing keys |
 | `internal/httpd` | The HTTP servers: TLS, request IDs, access log, shutdown |
@@ -90,6 +91,8 @@ make demo           # git-broker, a fake GitHub and an agent's container in Dock
 - To add or change an operation: edit the spec, run `make generate`, implement
   the method on `operations` in `internal/server`, and test it. Name the one
   right it needs in `security`; the tests check every operation against it.
+- Approvals, events, limits and sessions hold text from clients. Answer with them
+  through `present`, which makes hidden characters visible, and never `convert`.
 - Management has to be possible through the API alone, apart from what needs the
   host: management logins, GitHub tokens and certificates.
 - Paths live under `/api/v1/`; JSON fields are camelCase. Every operation's

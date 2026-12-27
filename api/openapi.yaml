@@ -31,6 +31,14 @@ info:
     text, never as markup.
 
 
+    In approvals, events, limits and sessions, characters that a terminal obeys
+    or does not show come as their code, such as `<U+001B>`. That covers control
+    characters, text direction and characters without a width. Tabs and line ends
+    stay in `diff` and `body` only. Joiners stay where a script or an emoji needs
+    them. A `body` that is JSON can still hold escapes such as `\u001b`, so do
+    not decode it before you show it.
+
+
     A request with a field that is not described here is refused. Answers and
     events can gain fields, and the log new event types, so ignore those you do
     not know.

@@ -42,7 +42,7 @@ func (a *operations) ListEvents(ctx context.Context, params rest.ListEventsParam
 		return nil, err
 	}
 
-	return convert[rest.ListEventsOK](map[string]any{"events": list})
+	return present[rest.ListEventsOK](map[string]any{"events": list})
 }
 
 // StreamEvents follows the log. Each stream reads it from the database at its
@@ -104,7 +104,7 @@ func (a *operations) follow(ctx context.Context, sender rest.StreamEventsOKSende
 		}
 
 		for _, e := range events {
-			data, convErr := convert[rest.Event](e)
+			data, convErr := present[rest.Event](e)
 			if convErr != nil {
 				return convErr
 			}

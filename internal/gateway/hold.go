@@ -14,6 +14,7 @@ import (
 	"github.com/savid/git-broker/internal/broker"
 	"github.com/savid/git-broker/internal/changes"
 	"github.com/savid/git-broker/internal/github"
+	"github.com/savid/git-broker/internal/visible"
 	"github.com/savid/git-broker/pkg/policy"
 )
 
@@ -139,7 +140,8 @@ func (x *exchange) mergeDetails(ctx context.Context, d *broker.Details) error {
 
 	for _, f := range files {
 		c.Files = append(c.Files, changes.File{Path: f.Filename, Additions: f.Additions, Deletions: f.Deletions})
-		fmt.Fprintf(&diff, "--- %s (%s)\n%s\n", f.Filename, f.Status, f.Patch)
+		// A line end in a name would make up lines of the diff.
+		fmt.Fprintf(&diff, "--- %s (%s)\n%s\n", visible.Line(f.Filename), f.Status, f.Patch)
 	}
 
 	d.Changes, d.Diff, d.Note = []changes.Change{c}, changes.Cut(diff.String()), missing
