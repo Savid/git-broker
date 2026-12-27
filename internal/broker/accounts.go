@@ -125,7 +125,7 @@ func (b *Broker) CreateAccount(ctx context.Context, by string, a Account) (Accou
 			return err
 		}
 
-		_, err := t.event(ctx, Event{Type: AccountCreated, Account: a.Name, By: by, Grants: a.Grants, Reason: a.machines()})
+		_, err := t.event(ctx, Event{Type: AccountCreated, Account: a.Name, By: by, Grants: a.Grants, Reason: a.settings()})
 
 		return err
 	})
@@ -133,13 +133,14 @@ func (b *Broker) CreateAccount(ctx context.Context, by string, a Account) (Accou
 	return a, secret, err
 }
 
-// machines says in the log that an account works on several.
-func (a Account) machines() string {
-	if a.Machines == 1 {
-		return ""
+// settings says in the log what an account has besides its grants.
+func (a Account) settings() string {
+	text := "sessions last " + a.Session.String()
+	if a.Machines > 1 {
+		text += fmt.Sprintf(", on up to %d machines", a.Machines)
 	}
 
-	return fmt.Sprintf("up to %d machines", a.Machines)
+	return text
 }
 
 // UpdateAccount replaces an account's settings. It applies to the next
@@ -172,7 +173,7 @@ func (b *Broker) UpdateAccount(ctx context.Context, by string, a Account) (Accou
 			return err
 		}
 
-		_, err = t.event(ctx, Event{Type: AccountChanged, Account: a.Name, By: by, Grants: a.Grants, Reason: a.machines()})
+		_, err = t.event(ctx, Event{Type: AccountChanged, Account: a.Name, By: by, Grants: a.Grants, Reason: a.settings()})
 
 		return err
 	})

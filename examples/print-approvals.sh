@@ -23,7 +23,7 @@ while true; do
 			'data: '*) data=${line#data: } ;;
 			'') # the event is whole, so it counts as seen once it is printed
 				[ -n "$data" ] && printf '%s\n' "$data" |
-					jq -r 'select(.type == "approval.requested") | "\(.approval)  \(.session) wants to \(.needs | map("\(.action) \(.detail // .ref // "") in \(.repo // "its session")") | join(" and "))"' &&
+					jq -r 'select(.type == "approval.requested") | "\(.approval)  \(.session) wants to \(.needs | map("\(.action) \(.detail // .ref // "") in \(.repo // "its session")") | join(" and "))\(if .reason then ", \(.reason)" else "" end)"' &&
 					echo "$id" > "$seen"
 				data=
 				;;

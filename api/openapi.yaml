@@ -237,10 +237,16 @@ paths:
         Needs the `manage` right. It applies to the next request, and cuts off
         running ones that it no longer allows. Approvals already given stay
         until they end or are revoked. A shorter session length also cuts the
-        open sessions to at most that long from now. Fewer `machines`, or a
-        change between one and several, ends the account's sessions with their
-        approvals, and its machines start again. Between one and several it is
-        refused while a session of the account has a limit.
+        open sessions to at most that long from now. A longer one starts with
+        the next session, or when this one is extended: an open session keeps
+        its end. To start it now, revoke the session and lift the limit that
+        sets.
+
+
+        Fewer `machines`, or a change between one and several, ends the
+        account's sessions with their approvals, and its machines start again.
+        Between one and several it is refused while a session of the account
+        has a limit.
       requestBody:
         required: true
         content:
@@ -603,6 +609,15 @@ components:
         more, each machine has a session of its own, and one too many is
         refused until another makes room. A machine keeps its place until an
         hour after its last token ended.
+    SessionLength:
+      type: string
+      description: >-
+        How long a session lasts before it has to be extended, such as 12h. At
+        most 720h, which is 30 days.
+      pattern: '^([0-9]+h)?([0-9]+m)?([0-9]+s)?$'
+      minLength: 2
+      maxLength: 20
+      examples: [12h]
     Action:
       type: string
       description: >-
@@ -673,7 +688,7 @@ components:
       required: [session, grants]
       properties:
         session:
-          $ref: '#/components/schemas/Duration'
+          $ref: '#/components/schemas/SessionLength'
         machines:
           $ref: '#/components/schemas/Machines'
         grants:
@@ -690,7 +705,7 @@ components:
           description: Lower-case letters, digits and hyphens.
           maxLength: 63
         session:
-          $ref: '#/components/schemas/Duration'
+          $ref: '#/components/schemas/SessionLength'
         machines:
           $ref: '#/components/schemas/Machines'
         grants:
@@ -822,6 +837,12 @@ components:
             Whether it can be allowed once, for this very request. A client
             that asks ahead of a task, or only wants to read, can only be
             allowed for a while.
+        extendsBy:
+          type: string
+          description: >-
+            For `extend` while it waits: how long the session goes on after a
+            yes, which is the account's session length.
+          examples: [12h0m0s]
         changes:
           type: array
           description: >-
@@ -998,7 +1019,7 @@ components:
         answer with a status of 200.
 
         - `approval.requested`: a request waits for an answer. Read it by its
-        ID in `approval`.
+        ID in `approval`. For an `extend`, `reason` says how long a yes gives.
 
         - `approval.allowed`, `approval.refused`: `by` answered it.
 
@@ -1015,13 +1036,16 @@ components:
         - `token.issued`, `token.revoked`.
 
         - `token.moved`: a session moved to another machine, and its old tokens
-        died.
+        died. If they had all ended before, there is only a `token.issued` for
+        the new machine.
 
         - `token.refused`: a token was used from another machine than its own,
         and may have been copied. Or the account is in use on as many machines
         as it may be, and another one was turned away.
 
-        - `account.created`, `account.changed`, `account.deleted`.
+        - `account.created`, `account.changed`, `account.deleted`. `reason`
+        holds the session length and the number of machines, if there can be
+        several, or says that the login was replaced.
 
         - `login.created`, `login.deleted`: a management login. `by` is its
         name.

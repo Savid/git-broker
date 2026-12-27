@@ -588,6 +588,12 @@ func (s *Approval) encodeFields(e *jx.Encoder) {
 		e.Bool(s.Exact)
 	}
 	{
+		if s.ExtendsBy.Set {
+			e.FieldStart("extendsBy")
+			s.ExtendsBy.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("changes")
 		e.ArrStart()
 		for _, elem := range s.Changes {
@@ -645,7 +651,7 @@ func (s *Approval) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfApproval = [17]string{
+var jsonFieldsNameOfApproval = [18]string{
 	0:  "id",
 	1:  "status",
 	2:  "account",
@@ -653,16 +659,17 @@ var jsonFieldsNameOfApproval = [17]string{
 	4:  "machine",
 	5:  "needs",
 	6:  "exact",
-	7:  "changes",
-	8:  "request",
-	9:  "note",
-	10: "diff",
-	11: "requestedAt",
-	12: "expiresAt",
-	13: "answeredAt",
-	14: "answeredBy",
-	15: "once",
-	16: "until",
+	7:  "extendsBy",
+	8:  "changes",
+	9:  "request",
+	10: "note",
+	11: "diff",
+	12: "requestedAt",
+	13: "expiresAt",
+	14: "answeredAt",
+	15: "answeredBy",
+	16: "once",
+	17: "until",
 }
 
 // Decode decodes Approval from json.
@@ -762,8 +769,18 @@ func (s *Approval) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"exact\"")
 			}
+		case "extendsBy":
+			if err := func() error {
+				s.ExtendsBy.Reset()
+				if err := s.ExtendsBy.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"extendsBy\"")
+			}
 		case "changes":
-			requiredBitSet[0] |= 1 << 7
+			requiredBitSet[1] |= 1 << 0
 			if err := func() error {
 				s.Changes = make([]Change, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -811,7 +828,7 @@ func (s *Approval) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"diff\"")
 			}
 		case "requestedAt":
-			requiredBitSet[1] |= 1 << 3
+			requiredBitSet[1] |= 1 << 4
 			if err := func() error {
 				v, err := json.DecodeDateTime(d)
 				s.RequestedAt = v
@@ -823,7 +840,7 @@ func (s *Approval) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"requestedAt\"")
 			}
 		case "expiresAt":
-			requiredBitSet[1] |= 1 << 4
+			requiredBitSet[1] |= 1 << 5
 			if err := func() error {
 				v, err := json.DecodeDateTime(d)
 				s.ExpiresAt = v
@@ -855,7 +872,7 @@ func (s *Approval) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"answeredBy\"")
 			}
 		case "once":
-			requiredBitSet[1] |= 1 << 7
+			requiredBitSet[2] |= 1 << 0
 			if err := func() error {
 				v, err := d.Bool()
 				s.Once = bool(v)
@@ -886,9 +903,9 @@ func (s *Approval) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [3]uint8{
-		0b11111111,
-		0b10011000,
-		0b00000000,
+		0b01111111,
+		0b00110001,
+		0b00000001,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -4805,6 +4822,46 @@ func (s *Session) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *Session) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes SessionLength as json.
+func (s SessionLength) Encode(e *jx.Encoder) {
+	unwrapped := string(s)
+
+	e.Str(unwrapped)
+}
+
+// Decode decodes SessionLength from json.
+func (s *SessionLength) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode SessionLength to nil")
+	}
+	var unwrapped string
+	if err := func() error {
+		v, err := d.Str()
+		unwrapped = string(v)
+		if err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		return errors.Wrap(err, "alias")
+	}
+	*s = SessionLength(unwrapped)
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s SessionLength) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *SessionLength) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

@@ -92,13 +92,13 @@ func (s *Account) SetCreatedAt(val time.Time) {
 
 // Ref: #/components/schemas/AccountSettings
 type AccountSettings struct {
-	Session  Duration    `json:"session"`
-	Machines OptMachines `json:"machines"`
-	Grants   []Grant     `json:"grants"`
+	Session  SessionLength `json:"session"`
+	Machines OptMachines   `json:"machines"`
+	Grants   []Grant       `json:"grants"`
 }
 
 // GetSession returns the value of Session.
-func (s *AccountSettings) GetSession() Duration {
+func (s *AccountSettings) GetSession() SessionLength {
 	return s.Session
 }
 
@@ -113,7 +113,7 @@ func (s *AccountSettings) GetGrants() []Grant {
 }
 
 // SetSession sets the value of Session.
-func (s *AccountSettings) SetSession(val Duration) {
+func (s *AccountSettings) SetSession(val SessionLength) {
 	s.Session = val
 }
 
@@ -297,6 +297,9 @@ type Approval struct {
 	// Whether it can be allowed once, for this very request. A client that asks ahead of a task, or only
 	// wants to read, can only be allowed for a while.
 	Exact bool `json:"exact"`
+	// For `extend` while it waits: how long the session goes on after a yes, which is the account's
+	// session length.
+	ExtendsBy OptString `json:"extendsBy"`
 	// What a push or a merge would change, worked out by git-broker from the commits themselves.
 	Changes []Change `json:"changes"`
 	// The API call that waits, if it is one, or with `sign` as its method the commit or tag to sign.
@@ -350,6 +353,11 @@ func (s *Approval) GetNeeds() []Need {
 // GetExact returns the value of Exact.
 func (s *Approval) GetExact() bool {
 	return s.Exact
+}
+
+// GetExtendsBy returns the value of ExtendsBy.
+func (s *Approval) GetExtendsBy() OptString {
+	return s.ExtendsBy
 }
 
 // GetChanges returns the value of Changes.
@@ -435,6 +443,11 @@ func (s *Approval) SetNeeds(val []Need) {
 // SetExact sets the value of Exact.
 func (s *Approval) SetExact(val bool) {
 	s.Exact = val
+}
+
+// SetExtendsBy sets the value of ExtendsBy.
+func (s *Approval) SetExtendsBy(val OptString) {
+	s.ExtendsBy = val
 }
 
 // SetChanges sets the value of Changes.
@@ -923,17 +936,20 @@ func (s *Event) SetUntil(val OptDateTime) {
 //   - `request.refused`: `reason` names what said no.
 //   - `request.finished`: an allowed request ended. `request` is the ID of its `request.allowed`.
 //     `reason` says what went wrong, which GitHub can answer with a status of 200.
-//   - `approval.requested`: a request waits for an answer. Read it by its ID in `approval`.
+//   - `approval.requested`: a request waits for an answer. Read it by its ID in `approval`. For an
+//     `extend`, `reason` says how long a yes gives.
 //   - `approval.allowed`, `approval.refused`: `by` answered it.
 //   - `approval.expired`: nobody answered.
 //   - `approval.ended`: extra access was used, ran out or was revoked.
 //   - `limit.set`, `limit.lifted`, `limit.ended`: a limit was added, removed, or ran out.
 //   - `session.opened`, `session.extended`, `session.expired`, `session.revoked`.
 //   - `token.issued`, `token.revoked`.
-//   - `token.moved`: a session moved to another machine, and its old tokens died.
+//   - `token.moved`: a session moved to another machine, and its old tokens died. If they had all ended
+//     before, there is only a `token.issued` for the new machine.
 //   - `token.refused`: a token was used from another machine than its own, and may have been copied. Or
 //     the account is in use on as many machines as it may be, and another one was turned away.
-//   - `account.created`, `account.changed`, `account.deleted`.
+//   - `account.created`, `account.changed`, `account.deleted`. `reason` holds the session length and
+//     the number of machines, if there can be several, or says that the login was replaced.
 //   - `login.created`, `login.deleted`: a management login. `by` is its name.
 //   - `login.refused`: a management login was used from another machine than its own.
 //   - `stream.ready`: only in the stream, never in the log.
@@ -1640,10 +1656,10 @@ func (s *NeedAction) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/NewAccount
 type NewAccount struct {
 	// Lower-case letters, digits and hyphens.
-	Name     string      `json:"name"`
-	Session  Duration    `json:"session"`
-	Machines OptMachines `json:"machines"`
-	Grants   []Grant     `json:"grants"`
+	Name     string        `json:"name"`
+	Session  SessionLength `json:"session"`
+	Machines OptMachines   `json:"machines"`
+	Grants   []Grant       `json:"grants"`
 }
 
 // GetName returns the value of Name.
@@ -1652,7 +1668,7 @@ func (s *NewAccount) GetName() string {
 }
 
 // GetSession returns the value of Session.
-func (s *NewAccount) GetSession() Duration {
+func (s *NewAccount) GetSession() SessionLength {
 	return s.Session
 }
 
@@ -1672,7 +1688,7 @@ func (s *NewAccount) SetName(val string) {
 }
 
 // SetSession sets the value of Session.
-func (s *NewAccount) SetSession(val Duration) {
+func (s *NewAccount) SetSession(val SessionLength) {
 	s.Session = val
 }
 
@@ -2535,6 +2551,8 @@ func (s *Session) SetUntil(val time.Time) {
 func (s *Session) SetTokens(val []SessionTokensItem) {
 	s.Tokens = val
 }
+
+type SessionLength string
 
 type SessionState string
 

@@ -163,18 +163,30 @@ no agents above all: whoever controls git-broker's host is you on GitHub.
 **The session lasts as long as you set.** After 12 hours here, everything the
 container does waits for you to approve an `extend`, reading and signing too. A
 no holds for an hour. To undo it sooner, revoke the session and lift that limit.
+A yes gives the account's full session length again, which the approval shows as
+`extendsBy`.
 
 It can be up to `720h`, 30 days, for an agent that nobody watches. The end of a
 session is when git-broker asks you whether the account is still needed, so with
 a long one a forgotten container, or a copied login, keeps the account's
-standing access for that much longer. Approvals still end after a day at most,
-and you can revoke the session at any time.
+standing access for that much longer. Approvals still end after a day at most. If
+you make it longer, the open session keeps its end. To start the new length now,
+revoke the session and lift that limit.
 
 **Keep the container's login file as safe as a password.** It works from any
 machine and gives the account's standing access, signing included. A token it
 fetched, and anything you approved, works only on the machine that asked. If the
-login is used on another machine, the first one's tokens stop, and the log says
-`token.moved`.
+login is used on another machine, the first one's tokens stop. The log says
+`token.moved` if it still had any: after an hour without use there is only a
+`token.issued` that names the other machine.
+
+**If a login may have been copied, replace it.** The old one and its tokens stop
+at once. Revoking the session is not enough: the login stays valid, and once you
+lift the limit the copy works again.
+
+```sh
+curl -K ~/.git-broker -X POST localhost:8081/api/v1/accounts/my-container/login | jq -r .login
+```
 
 ## Several machines with one login
 
@@ -317,9 +329,22 @@ for. To allow every branch but `main`, use `["*", "!main"]`.
 | `repos/`, `tmp/` | Copies of repos, and pushes that wait |
 
 **To back it up**, stop git-brokerd and copy the whole directory; the database
-is more than one file. A restore brings back what you revoked since. Before you
-start it again, compare what you remember with
-`git-brokerd login list`, and once it runs, check the accounts and limits. Tools
+is more than one file.
+
+**A restore brings back what you took away since:** logins you replaced, sessions
+that are open again for up to 30 days, wider grants, and limits that are missing.
+Checking once it runs is too late, so start it with clients cut off:
+
+1. Compare the management logins with what you remember, with
+   `git-brokerd login list`, and remove the ones that should be gone.
+2. Start it with `-listen 127.0.0.1:443`. The management API works, and no other
+   machine reaches the rest.
+3. Replace the login of every account whose login you replaced since the backup,
+   or of all of them if you are not sure. Repeat what you revoked, deleted,
+   limited or narrowed.
+4. Start it with its usual `-listen`.
+
+Tools
 that follow the log have to read it again from the start, with `after=0`: new
 events get IDs that they have seen already.
 

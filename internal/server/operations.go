@@ -176,7 +176,7 @@ func (a *operations) UpdateAccount(ctx context.Context, req *rest.AccountSetting
 	return a.account(account)
 }
 
-func settings(name string, session rest.Duration, machines rest.OptMachines, grants []rest.Grant) (broker.Account, error) {
+func settings(name string, session rest.SessionLength, machines rest.OptMachines, grants []rest.Grant) (broker.Account, error) {
 	account := broker.Account{Name: name, Machines: int(machines.Or(1))}
 
 	var err error

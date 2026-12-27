@@ -544,6 +544,131 @@ func TestLongestSession(t *testing.T) {
 	}
 }
 
+// Whoever extends a session sees for how long, as the account has it at that
+// moment. The question stays the same one meanwhile.
+func TestExtensionSaysHowLong(t *testing.T) {
+	t.Parallel()
+
+	b, c, agent, login := setup(t)
+	extend := []policy.Need{{Action: policy.Extend}}
+
+	if a, err := b.Approval(t.Context(), raise(t, b, agent, push("x"))); err != nil || a.ExtendsBy != "" {
+		t.Errorf("a push extends by %q, %v", a.ExtendsBy, err)
+	}
+
+	c.now = c.now.Add(12 * time.Hour)
+	agent = client(t, b, login, here)
+	id := raise(t, b, agent, extend)
+
+	want := func(length string) {
+		t.Helper()
+
+		if a, err := b.Approval(t.Context(), id); err != nil || a.ExtendsBy != length {
+			t.Errorf("extends by %q, %v, want %s", a.ExtendsBy, err, length)
+		}
+	}
+
+	want("12h0m0s")
+
+	longer := account()
+	longer.Session = 720 * time.Hour
+
+	if _, err := b.UpdateAccount(t.Context(), "savid", longer); err != nil {
+		t.Fatal(err)
+	}
+
+	want("720h0m0s")
+
+	if again := raise(t, b, agent, extend); again != id {
+		t.Errorf("asked again as %s, not %s", again, id)
+	}
+
+	if _, err := b.AnswerApproval(t.Context(), "savid", id, broker.Answer{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	want("") // nothing waits any more
+
+	events, err := b.Events(t.Context(), 0, broker.EventFilter{Types: []broker.EventType{
+		broker.ApprovalRequested, broker.SessionExtended, broker.AccountCreated, broker.AccountChanged,
+	}}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	for _, e := range events {
+		got = append(got, string(e.Type)+" "+e.Reason)
+	}
+
+	if log := []string{
+		"account.created sessions last 12h0m0s", "approval.requested ", "approval.requested for 12h0m0s",
+		"account.changed sessions last 720h0m0s", "session.extended ",
+	}; !slices.Equal(got, log) {
+		t.Errorf("logged %q", got)
+	}
+
+	if end := events[len(events)-1].Until; end == nil || !end.Equal(c.now.Add(720*time.Hour)) {
+		t.Errorf("extended until %v", end)
+	}
+}
+
+// A longer length starts with the next session. Revoking the open one and
+// lifting that limit starts it at once, but does not keep a copied login out;
+// replacing the login does.
+func TestLongerSessionAndCopiedLogin(t *testing.T) {
+	t.Parallel()
+
+	b, c, agent, login := setup(t)
+	read := []policy.Need{{Action: policy.Read, Repo: repo}}
+	until := func() time.Time {
+		list, err := b.Sessions(t.Context())
+		if err != nil || len(list) != 1 {
+			t.Fatalf("sessions %+v, %v", list, err)
+		}
+
+		return list[0].Until
+	}
+	end := until()
+
+	longer := account()
+	longer.Session = 720 * time.Hour
+
+	if _, err := b.UpdateAccount(t.Context(), "savid", longer); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := until(); !got.Equal(end) {
+		t.Errorf("the open session now ends %s, not %s", got, end)
+	}
+
+	limit, err := b.RevokeSession(t.Context(), "savid", agent.Session, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = b.LiftLimit(t.Context(), "savid", limit.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	thief := client(t, b, login, "10.0.0.8")
+	if got := until(); !got.Equal(c.now.Add(720 * time.Hour)) {
+		t.Errorf("the new session ends %s", got)
+	}
+
+	if _, err = b.NewLogin(t.Context(), "savid", "agent"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err = b.Check(t.Context(), thief, read); !errors.Is(err, broker.ErrUnauthenticated) {
+		t.Errorf("a token of the old login: %v", err)
+	}
+
+	if _, _, err = b.IssueToken(t.Context(), login, "10.0.0.8", policy.Scope{}, 0); !errors.Is(err, broker.ErrUnauthenticated) {
+		t.Errorf("the old login: %v", err)
+	}
+}
+
 func TestShorterSession(t *testing.T) {
 	t.Parallel()
 
