@@ -388,6 +388,12 @@ func (x *exchange) github() {
 	case strings.HasPrefix(x.r.URL.Path, github.UploadsPrefix+"/"):
 		again = nil
 	case x.r.URL.Path == "/graphql" && x.r.Method == http.MethodPost:
+		if err := github.PlainJSON(x.r); err != nil {
+			x.denyRead(err)
+
+			return
+		}
+
 		body, err := io.ReadAll(http.MaxBytesReader(x.w, x.r.Body, 1<<20))
 		if err != nil {
 			x.refuse(http.StatusRequestEntityTooLarge, "the request broke off, or is too large")
@@ -737,7 +743,16 @@ func (x *exchange) rewrite(p *httputil.ProxyRequest, token string) {
 		p.Out.Header.Set("Accept-Encoding", "identity")
 	}
 
+	// What was written here is sent as what it is, or GitHub could read a form
+	// in it that nobody has checked.
 	if x.call.Body != nil {
+		p.Out.Header.Del("Content-Encoding")
+		p.Out.Header.Del("Content-Type")
+
+		if len(x.call.Body) > 0 {
+			p.Out.Header.Set("Content-Type", "application/json; charset=utf-8")
+		}
+
 		p.Out.Body, p.Out.ContentLength = io.NopCloser(bytes.NewReader(x.call.Body)), int64(len(x.call.Body))
 	}
 }

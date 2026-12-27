@@ -82,6 +82,7 @@ func (s *Server) AddRepo(full string, private bool) error {
 	for _, args := range [][]string{
 		{"init", "-q", "--bare", "-b", "main", path},
 		{"-C", path, "config", "http.receivepack", "true"},
+		{"-C", path, "config", "receive.advertisePushOptions", "true"}, // as GitHub does
 		{"-C", path, "config", "uploadpack.allowAnySHA1InWant", "true"},
 	} {
 		if _, err := s.run(nil, args...); err != nil {

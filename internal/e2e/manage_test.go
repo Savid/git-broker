@@ -24,7 +24,7 @@ func (l *lab) raw(h http.Handler, ip, method, target, secret string, header http
 
 	maps.Copy(r.Header, header)
 
-	if body != "" {
+	if body != "" && header["Content-Type"] == nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
 
