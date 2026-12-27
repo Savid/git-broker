@@ -26,9 +26,11 @@ make demo           # git-broker, a fake GitHub and an agent's container in Dock
   `toolchain` line, `.tool-versions` and both Dockerfiles; golangci-lint in
   `.tool-versions` and CI. Images are pinned by tag and digest, actions by
   commit.
-- `go.mod`'s `go` line is not a pin but the oldest Go that builds this, for
-  distributions that ship an older patch release and fetch no other. Raise it
-  only when the code or a dependency needs it.
+  A test compares the Go pins.
+- `go.mod`'s `go` line is not a pin but the oldest Go that may build this, for
+  distributions that are a patch release behind and fetch no other. Raise it
+  when the code or a dependency needs it, or when a later release fixes
+  something in the standard library that matters to git-brokerd.
 - Run Go through `make`. Run directly, Go needs `GOWORK=off`.
 - Never use a real token or a real account in a test or the demo.
 
