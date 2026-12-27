@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -257,21 +258,21 @@ func TestBodiesAreSentAsJSON(t *testing.T) {
 		}
 	}
 
-	checked := 0
+	if sent := l.sentTypes("title=x", "deleteRef"); len(sent) != 6 || len(slices.Compact(sent)) != 1 || sent[0] != `["application/json; charset=utf-8"] []` {
+		t.Errorf("GitHub got them as %q", sent)
+	}
+}
+
+// sentTypes returns what GitHub was told about each body that holds one of
+// these texts. The rest are git-broker's own questions about IDs.
+func (l *lab) sentTypes(texts ...string) []string {
+	var out []string
 
 	for _, r := range l.github.Requests() {
-		if !strings.Contains(r.Body, "title=x") && !strings.Contains(r.Body, "deleteRef") {
-			continue // git-broker's own question about an ID
-		}
-
-		checked++
-
-		if got := r.Header["Content-Type"]; len(got) != 1 || got[0] != "application/json; charset=utf-8" || r.Header["Content-Encoding"] != nil {
-			t.Errorf("%s went out as %q", r.Path, got)
+		if slices.ContainsFunc(texts, func(s string) bool { return strings.Contains(r.Body, s) }) {
+			out = append(out, fmt.Sprintf("%q %q", r.Header["Content-Type"], r.Header["Content-Encoding"]))
 		}
 	}
 
-	if checked != 6 {
-		t.Errorf("GitHub got %d of 6 calls", checked)
-	}
+	return out
 }
