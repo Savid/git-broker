@@ -139,10 +139,13 @@ func (x *exchange) mergeDetails(ctx context.Context, d *broker.Details) error {
 
 	for _, f := range files {
 		c.Files = append(c.Files, changes.File{Path: f.Filename, Additions: f.Additions, Deletions: f.Deletions})
-		fmt.Fprintf(&diff, "--- %s (%s)\n%s\n", f.Filename, f.Status, f.Patch)
+		// No line of a patch starts with an equals sign, and a quoted name
+		// has no line end, so neither can make up a heading.
+		fmt.Fprintf(&diff, "=== %q (%s)\n%s\n", f.Filename, f.Status, f.Patch)
 	}
 
-	d.Changes, d.Diff, d.Note = []changes.Change{c}, changes.Cut(diff.String()), missing
+	d.Changes = []changes.Change{c}
+	d.Diff, d.Note = changes.Cut(diff.String(), missing, false)
 
 	return nil
 }

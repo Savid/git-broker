@@ -309,7 +309,7 @@ func (g git) unpack(ctx context.Context, pack io.Reader) error {
 }
 
 func (g git) compare(ctx context.Context, updates []Update) (list []Change, diff, missing string, err error) {
-	hidden := 0
+	hidden, cut := 0, false
 
 	for _, u := range updates {
 		c := Change{Ref: u.Ref, OldCommit: commit(u.Old), NewCommit: commit(u.New), Files: []File{}}
@@ -332,13 +332,14 @@ func (g git) compare(ctx context.Context, updates []Update) (list []Change, diff
 
 			hidden += binary
 
-			// One byte more than is kept, so that Cut says it was cut.
-			text, _, diffErr := g.runUpTo(ctx, maxDiff+1-min(len(diff), maxDiff), nil, "diff", "--no-ext-diff", "--no-textconv", from, c.NewCommit)
+			// What is left of maxDiff counts git's own bytes. Cleaning the
+			// text can make it shorter, which must not hide that it was cut.
+			text, more, diffErr := g.runUpTo(ctx, maxDiff-len(diff), nil, "diff", "--no-ext-diff", "--no-textconv", from, c.NewCommit)
 			if diffErr != nil {
 				return nil, "", "", diffErr
 			}
 
-			diff += text
+			diff, cut = diff+text, cut || more
 		}
 
 		list = append(list, c)
@@ -348,7 +349,9 @@ func (g git) compare(ctx context.Context, updates []Update) (list []Change, diff
 		missing = fmt.Sprintf("the diff leaves out %d changed files that are large or not text", hidden)
 	}
 
-	return list, Cut(diff), missing, nil
+	diff, missing = Cut(diff, missing, cut)
+
+	return list, diff, missing, nil
 }
 
 // base returns the commit to compare with: what it shares with the old commit,
@@ -409,17 +412,26 @@ func commit(id string) string {
 	return id
 }
 
-// Cut shortens a diff to what an approval keeps, and says so.
-func Cut(diff string) string {
+// Cut cleans a diff and shortens it to what an approval keeps. It says so at
+// the end, and in the note about what is missing. already means that the end
+// was gone before.
+func Cut(diff, missing string, already bool) (shown, note string) {
 	diff = strings.ToValidUTF8(diff, "�")
-	if len(diff) <= maxDiff {
-		return diff
+
+	if len(diff) > maxDiff {
+		already = true
+
+		end := maxDiff
+		for !utf8.RuneStart(diff[end]) {
+			end--
+		}
+
+		diff = diff[:end]
 	}
 
-	cut := maxDiff
-	for !utf8.RuneStart(diff[cut]) {
-		cut--
+	if !already {
+		return diff, missing
 	}
 
-	return diff[:cut] + "\n[cut: the rest of the diff is not shown]\n"
+	return diff + "\n[cut: the rest of the diff is not shown]\n", strings.TrimPrefix(missing+"; the diff is too long to show all of it", "; ")
 }

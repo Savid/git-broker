@@ -207,6 +207,10 @@ away carries on from the last event it saw.
 [examples/print-approvals.sh](examples/print-approvals.sh) prints new requests
 as they arrive.
 
+Approvals and the log show characters that would hide or rewrite text on a
+terminal, or look like a space, as their code, such as `<U+001B>`. What is
+passed on keeps them.
+
 A reviewing agent is another tool with `events` and `approve`. Requests it
 leaves alone wait for you.
 
