@@ -1157,6 +1157,26 @@ func (s *Session) Validate() error {
 	return nil
 }
 
+func (s SessionLength) Validate() error {
+	alias := (string)(s)
+	if err := (validate.String{
+		MinLength:     2,
+		MinLengthSet:  true,
+		MaxLength:     20,
+		MaxLengthSet:  true,
+		Email:         false,
+		Hostname:      false,
+		Regex:         regexMap["^([0-9]+h)?([0-9]+m)?([0-9]+s)?$"],
+		MinNumeric:    0,
+		MinNumericSet: false,
+		MaxNumeric:    0,
+		MaxNumericSet: false,
+	}).Validate(string(alias)); err != nil {
+		return errors.Wrap(err, "string")
+	}
+	return nil
+}
+
 func (s SessionState) Validate() error {
 	switch s {
 	case "open":

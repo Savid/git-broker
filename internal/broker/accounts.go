@@ -114,13 +114,16 @@ func (b *Broker) CreateAccount(ctx context.Context, by string, a Account) (Accou
 			return err
 		}
 
-		_, err := t.event(ctx, Event{Type: AccountCreated, Account: a.Name, By: by, Grants: a.Grants})
+		_, err := t.event(ctx, Event{Type: AccountCreated, Account: a.Name, By: by, Grants: a.Grants, Reason: a.settings()})
 
 		return err
 	})
 
 	return a, secret, err
 }
+
+// settings says in the log what an account has besides its grants.
+func (a Account) settings() string { return "sessions last " + a.Session.String() }
 
 // UpdateAccount replaces an account's grants and session length. It applies to
 // the next request, and to requests that are running.
@@ -148,7 +151,7 @@ func (b *Broker) UpdateAccount(ctx context.Context, by string, a Account) (Accou
 			return err
 		}
 
-		_, err = t.event(ctx, Event{Type: AccountChanged, Account: a.Name, By: by, Grants: a.Grants})
+		_, err = t.event(ctx, Event{Type: AccountChanged, Account: a.Name, By: by, Grants: a.Grants, Reason: a.settings()})
 
 		return err
 	})

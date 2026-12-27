@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -63,6 +64,9 @@ type Approval struct {
 	Needs   []policy.Need `json:"needs"`
 	// Exact says that it can be allowed once, for this very request.
 	Exact bool `json:"exact"`
+	// ExtendsBy is how long a yes to extending a session gives it now. It is
+	// read from the account each time, as the yes itself does.
+	ExtendsBy string `json:"extendsBy,omitempty"`
 	Details
 	RequestedAt time.Time `json:"requestedAt"`
 	// ExpiresAt is when the question goes away unanswered.
@@ -78,16 +82,18 @@ func exact(needs []policy.Need) bool {
 	return !slices.ContainsFunc(needs, func(n policy.Need) bool { return n.Digest == "" })
 }
 
-const approvalColumns = `id, status, account, session, machine, needs, details, diff, requested_at, expires_at, answered_at, answered_by, once, until`
+const approvalColumns = `id, status, account, session, machine, needs, details, diff, requested_at, expires_at, answered_at, answered_by, once, until,
+	(SELECT session_ms FROM accounts WHERE name = approvals.account)`
 
 func scanApproval(row scanner) (Approval, error) {
 	var (
 		a                               Approval
 		id, asked, ends, answered, till int64
 		needs, details                  string
+		session                         sql.NullInt64 // none once the account is deleted
 	)
 
-	if err := row.Scan(&id, &a.Status, &a.Account, &a.Session, &a.Machine, &needs, &details, &a.Diff, &asked, &ends, &answered, &a.AnsweredBy, &a.Once, &till); err != nil {
+	if err := row.Scan(&id, &a.Status, &a.Account, &a.Session, &a.Machine, &needs, &details, &a.Diff, &asked, &ends, &answered, &a.AnsweredBy, &a.Once, &till, &session); err != nil {
 		return a, err
 	}
 
@@ -101,6 +107,10 @@ func scanApproval(row scanner) (Approval, error) {
 
 	a.ID, a.Exact = showID(approvalID, id), exact(a.Needs)
 	a.RequestedAt, a.ExpiresAt, a.AnsweredAt, a.Until = fromMillis(asked), fromMillis(ends), fromMillis(answered), fromMillis(till)
+
+	if a.Status == Pending && session.Valid && a.Needs[0].Action == policy.Extend {
+		a.ExtendsBy = (time.Duration(session.Int64) * time.Millisecond).String()
+	}
 
 	return a, nil
 }
@@ -248,7 +258,18 @@ func (b *Broker) Raise(ctx context.Context, c Client, needs []policy.Need, detai
 		}
 
 		id = showID(approvalID, n)
-		_, execErr = t.event(ctx, Event{Type: ApprovalRequested, Approval: id, Needs: needs, Until: ending(expires)}.of(c))
+
+		a, execErr := readApproval(ctx, t, id)
+		if execErr != nil {
+			return execErr
+		}
+
+		e := Event{Type: ApprovalRequested, Approval: id, Needs: needs, Until: ending(expires)}
+		if a.ExtendsBy != "" {
+			e.Reason = "for " + a.ExtendsBy
+		}
+
+		_, execErr = t.event(ctx, e.of(c))
 
 		return execErr
 	})
