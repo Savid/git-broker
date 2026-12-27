@@ -82,7 +82,12 @@ func (x *exchange) details() broker.Details {
 	if err != nil {
 		x.log.WarnContext(ctx, "could not work out the changes", "error", err)
 
-		notes = append(notes, "git-broker could not work out the changes")
+		note := "git-broker could not work out the changes"
+		if reason := changes.Reason(err); reason != "" {
+			note += ": " + reason
+		}
+
+		notes = append(notes, note)
 	}
 
 	if d.Note != "" {
@@ -99,6 +104,8 @@ func (x *exchange) pushDetails(ctx context.Context, d *broker.Details) error {
 
 	token, err := x.GitHub.Token(x.call.Needs)
 	if err != nil {
+		d.Note = "its token for this repo could not be read"
+
 		return err
 	}
 
@@ -125,11 +132,15 @@ func (x *exchange) pushDetails(ctx context.Context, d *broker.Details) error {
 func (x *exchange) mergeDetails(ctx context.Context, d *broker.Details) error {
 	token, err := x.GitHub.Token(x.call.Needs)
 	if err != nil {
+		d.Note = "its token for this repo could not be read"
+
 		return err
 	}
 
 	files, missing, err := x.GitHub.MergeFiles(ctx, *x.call.Merge, token)
 	if err != nil {
+		d.Note = "GitHub did not say what the pull request changes"
+
 		return err
 	}
 

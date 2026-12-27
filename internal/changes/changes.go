@@ -85,12 +85,16 @@ func (r *Reader) Close() {
 // not show. dir names the copy.
 func (r *Reader) Read(ctx context.Context, dir, url, token string, updates []Update, pack io.Reader) (list []Change, diff, missing string, err error) {
 	if len(updates) > maxUpdates {
-		return nil, "", "", fmt.Errorf("more than %d branches change", maxUpdates)
+		return nil, "", "", failure{fmt.Sprintf("more than %d branches and tags change", maxUpdates), nil}
 	}
 
 	bare := filepath.Join(r.dir, filepath.FromSlash(dir))
 	if err = r.refresh(ctx, bare, url, token); err != nil {
-		return nil, "", "", err
+		if ctx.Err() != nil {
+			return nil, "", "", failure{"the first copy of the repo is still being fetched", err}
+		}
+
+		return nil, "", "", failure{"the repo could not be fetched", err}
 	}
 
 	// The new objects stay out of the copy.
@@ -107,10 +111,51 @@ func (r *Reader) Read(ctx context.Context, dir, url, token string, updates []Upd
 	g := git{dir: bare, limited: true, env: []string{"GIT_OBJECT_DIRECTORY=" + aside, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(bare, "objects")}}
 
 	if err = g.unpack(ctx, pack); err != nil {
-		return nil, "", "", err
+		return nil, "", "", because(ctx, "what was pushed could not be unpacked", err)
 	}
 
-	return g.compare(ctx, updates)
+	if list, diff, missing, err = g.compare(ctx, updates); err != nil {
+		return nil, "", "", because(ctx, "the commits could not be compared", err)
+	}
+
+	return list, diff, missing, nil
+}
+
+// failure is why a push could not be shown. Its reason is fixed text for
+// whoever approves, and quotes neither the push nor git.
+type failure struct {
+	reason string
+	err    error
+}
+
+func (f failure) Error() string {
+	if f.err == nil {
+		return f.reason
+	}
+
+	return f.reason + ": " + f.err.Error()
+}
+
+func (f failure) Unwrap() error { return f.err }
+
+// because gives err a reason, unless it has one.
+func because(ctx context.Context, reason string, err error) error {
+	if _, ok := errors.AsType[failure](err); ok {
+		return err
+	}
+
+	if ctx.Err() != nil {
+		reason = "it took too long"
+	}
+
+	return failure{reason, err}
+}
+
+// Reason returns why Read failed, in words that are safe to show, or "".
+func Reason(err error) string {
+	f, _ := errors.AsType[failure](err)
+
+	return f.reason
 }
 
 // refresh brings a copy up to date. The fetch goes on when ctx ends, so that
@@ -212,6 +257,50 @@ func removeLocks(dir string) error {
 
 		return err
 	})
+}
+
+const toolsAreFor = "git-brokerd runs %s to show what a push would change: "
+
+var gitVersion = regexp.MustCompile(`^git version (\d+)\.(\d+)`)
+
+// CheckTools reports what is missing to work out a push. Without it approvals
+// would still be asked for, and show nothing. It runs git the way Read does.
+func CheckTools(ctx context.Context) error {
+	for _, name := range []string{"git", "sh"} {
+		if _, err := exec.LookPath(name); err != nil {
+			return fmt.Errorf(toolsAreFor+"install it, or add its directory to the service's PATH: %w", name, err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	g := git{dir: "/", limited: true}
+
+	text, err := g.run(ctx, nil, "version")
+	if err != nil {
+		return fmt.Errorf(toolsAreFor+"it does not work: %w", "git", err)
+	}
+
+	// GIT_CONFIG_GLOBAL, the last of what is used here to come, is from 2.32.
+	m := gitVersion.FindStringSubmatch(text)
+	if m == nil {
+		return fmt.Errorf(toolsAreFor+"it does not say its version", "git")
+	}
+
+	major, _ := strconv.Atoi(m[1])
+	if minor, _ := strconv.Atoi(m[2]); major < 2 || major == 2 && minor < 32 {
+		return fmt.Errorf(toolsAreFor+"it is version %d.%d, and has to be 2.32 or newer", "git", major, minor)
+	}
+
+	// Some systems package this part apart. Asked what it can do, it goes to
+	// no server.
+	g.limited = false
+	if _, err = g.run(ctx, strings.NewReader("capabilities\n\n"), "remote-https", "origin", "https://example.invalid"); err != nil {
+		return fmt.Errorf(toolsAreFor+"its part for https, git-remote-https, is missing or does not work: %w", "git", err)
+	}
+
+	return nil
 }
 
 type git struct {
@@ -389,7 +478,7 @@ func (g git) files(ctx context.Context, from, to string) (files []File, hidden i
 		}
 
 		if len(files) == maxFiles {
-			return nil, 0, fmt.Errorf("more than %d files change", maxFiles)
+			return nil, 0, failure{fmt.Sprintf("more than %d files change", maxFiles), nil}
 		}
 
 		if f[0] == "-" {

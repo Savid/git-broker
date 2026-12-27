@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -100,5 +103,57 @@ func TestGitHubAddresses(t *testing.T) {
 
 	if _, err := gitHub(options{fakeGitHub: "localhost"}); err == nil {
 		t.Error("accepted an address without a scheme")
+	}
+}
+
+// Without its tools an approval would show nothing, so it must not come up. A
+// missing certificate, which is what comes next, shows that it got past them.
+func TestToolsAreNeeded(t *testing.T) {
+	installed, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	works := "exec " + installed + ` "$@"`
+
+	for name, tc := range map[string]struct {
+		git, sh, wantErr string
+	}{
+		"nothing":        {"", "", "runs git "},
+		"no git":         {"", `exec /bin/sh "$@"`, "runs git "},
+		"no sh":          {works, "", "runs sh "},
+		"git fails":      {"exit 1", `exec /bin/sh "$@"`, "it does not work"},
+		"git is old":     {"echo git version 2.31.9", `exec /bin/sh "$@"`, "it is version 2.31, and has to be 2.32 or newer"},
+		"git is odd":     {"echo hello", `exec /bin/sh "$@"`, "does not say its version"},
+		"no https":       {"exec " + installed + ` --exec-path=/nonexistent "$@"`, `exec /bin/sh "$@"`, "git-remote-https, is missing"},
+		"sh fails":       {works, "exit 1", "it does not work"},
+		"all that it is": {works, `exec /bin/sh "$@"`, "missing.pem"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+
+			for tool, script := range map[string]string{"git": tc.git, "sh": tc.sh} {
+				if script == "" {
+					continue
+				}
+
+				if err = os.WriteFile(filepath.Join(dir, tool), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil { //nolint:gosec // a tool has to be executable
+					t.Fatal(err)
+				}
+			}
+
+			t.Setenv("PATH", dir)
+
+			data := filepath.Join(t.TempDir(), "data")
+
+			err = run(t.Context(), []string{"-url", "https://broker.example", "-tls-cert", "missing.pem", "-tls-key", "missing.key", "-data", data}, &bytes.Buffer{}, &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("starting = %v, want %q", err, tc.wantErr)
+			}
+
+			if _, err = os.Stat(data); !os.IsNotExist(err) {
+				t.Errorf("it made its data directory: %v", err)
+			}
+		})
 	}
 }

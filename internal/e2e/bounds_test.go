@@ -155,6 +155,35 @@ func TestApprovalSaysWhatIsMissing(t *testing.T) {
 	}
 }
 
+// An approval without a diff says why, so that an agent's doing looks unlike a
+// GitHub that is down.
+func TestApprovalSaysWhyNothingIsShown(t *testing.T) {
+	t.Parallel()
+
+	const why = "git-broker could not work out the changes"
+
+	for want, tc := range map[string]struct {
+		script string
+		wrap   func(http.Handler) http.Handler
+	}{
+		why + ": more than 1000 files change":                      {"cd a && for i in $(seq 1001); do echo > EVIL$i; done; git add . && git commit -qm x && git push origin HEAD:main", nil},
+		why + ": more than 20 branches and tags change":            {"cd a && for i in $(seq 21); do git tag EVIL$i; done; git push origin --tags", nil},
+		why + "; GitHub did not say what the pull request changes": {"cd a && gh pr merge 1 --merge", stub("/compare/", http.StatusInternalServerError, dict{"message": "EVIL"})},
+	} {
+		t.Run(want, func(t *testing.T) {
+			t.Parallel()
+
+			_, savid, c := withPull(t, options{hold: 50 * time.Millisecond, wrap: tc.wrap},
+				dict{"repos": []string{"github.com/savid/a"}, "can": []string{"merge"}, "branches": []string{"*"}, "ask": true})
+			c.refused(tc.script, "needs approval")
+
+			if a := savid.waiting(); a.Note != want || a.Diff != "" {
+				t.Errorf("note %q, diff %q", a.Note, a.Diff)
+			}
+		})
+	}
+}
+
 // stub answers every request whose path holds part.
 func stub(part string, status int, body any, header ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
