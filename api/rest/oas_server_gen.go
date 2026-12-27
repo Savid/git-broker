@@ -84,13 +84,16 @@ type Handler interface {
 	ListLimits(ctx context.Context) (*ListLimitsOK, error)
 	// ListSessions implements listSessions operation.
 	//
-	// Needs the `manage` right.
+	// Needs the `manage` right. An account for several machines has a session for each, which leaves the
+	// list 30 days after it ended. A machine that comes back after that starts a new session, if no limit
+	// stops it.
 	//
 	// GET /api/v1/sessions
 	ListSessions(ctx context.Context) (*ListSessionsOK, error)
 	// ReplaceAccountLogin implements replaceAccountLogin operation.
 	//
-	// Needs the `manage` right. The old login and every token it fetched stop working.
+	// Needs the `manage` right. The old login and every token it fetched stop working, and the machines
+	// that used it no longer count.
 	//
 	// POST /api/v1/accounts/{name}/login
 	ReplaceAccountLogin(ctx context.Context, params ReplaceAccountLoginParams) (*ReplaceAccountLoginOK, error)
@@ -111,7 +114,8 @@ type Handler interface {
 	// RevokeSession implements revokeSession operation.
 	//
 	// Needs the `manage` right. The answer is the limit that keeps it stopped; lift that limit to let it
-	// start again.
+	// start again. A machine that has no session, such as one that was turned away, can be stopped ahead
+	// as `ACCOUNT@MACHINE`, if its account is for several machines.
 	//
 	// POST /api/v1/sessions/{id}/revoke
 	RevokeSession(ctx context.Context, req OptReason, params RevokeSessionParams) (*Limit, error)
@@ -147,9 +151,13 @@ type Handler interface {
 	//
 	// Needs the `manage` right. It applies to the next request, and cuts off running ones that it no
 	// longer allows. Approvals already given stay until they end or are revoked. A shorter session length
-	// also cuts the open session to at most that long from now. A longer one starts with the next session,
-	// or when this one is extended: the open session keeps its end. To start it now, revoke the session
-	// and lift the limit that sets.
+	// also cuts the open sessions to at most that long from now. A longer one starts with the next
+	// session, or when this one is extended: an open session keeps its end. To start it now, revoke the
+	// session and lift the limit that sets.
+	//
+	// Fewer `machines`, or a change between one and several, ends the account's sessions with their
+	// approvals, and its machines start again. Between one and several it is refused while a session of
+	// the account has a limit.
 	//
 	// PUT /api/v1/accounts/{name}
 	UpdateAccount(ctx context.Context, req *AccountSettings, params UpdateAccountParams) (*Account, error)

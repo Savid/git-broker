@@ -319,6 +319,7 @@ func TestNarrowedToken(t *testing.T) {
 			`-c http.http://github.com/.extraHeader="Authorization: Basic $(printf x:$T | base64 -w0)" `
 	}
 
+	c.refused("git-broker token -for 59s", "at least 1m")
 	c.ok(with(`{"repos":["github.com/savid/a"],"can":["read"]}`) + "fetch")
 	c.refused(with(`{"repos":["github.com/savid/a"],"can":["read"]}`)+"push origin HEAD:agent/x", "blocked by this token's own limit (only read, github.com/savid/a until")
 	c.refused(with(`{"repos":["github.com/savid/b"]}`)+"fetch", "blocked by this token's own limit")

@@ -176,7 +176,7 @@ func (a *operations) GetAccount(ctx context.Context, params rest.GetAccountParam
 }
 
 func (a *operations) CreateAccount(ctx context.Context, req *rest.NewAccount) (*rest.CreatedAccount, error) {
-	account, err := settings(req.Name, req.Session, req.Grants)
+	account, err := settings(req.Name, req.Session, req.Machines, req.Grants)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +200,7 @@ func (a *operations) CreateAccount(ctx context.Context, req *rest.NewAccount) (*
 }
 
 func (a *operations) UpdateAccount(ctx context.Context, req *rest.AccountSettings, params rest.UpdateAccountParams) (*rest.Account, error) {
-	account, err := settings(params.Name, req.Session, req.Grants)
+	account, err := settings(params.Name, req.Session, req.Machines, req.Grants)
 	if err != nil {
 		return nil, err
 	}
@@ -212,8 +212,8 @@ func (a *operations) UpdateAccount(ctx context.Context, req *rest.AccountSetting
 	return a.account(account)
 }
 
-func settings(name string, session rest.SessionLength, grants []rest.Grant) (broker.Account, error) {
-	account := broker.Account{Name: name}
+func settings(name string, session rest.SessionLength, machines rest.OptMachines, grants []rest.Grant) (broker.Account, error) {
+	account := broker.Account{Name: name, Machines: int(machines.Or(1))}
 
 	var err error
 	if account.Session, err = time.ParseDuration(string(session)); err != nil {

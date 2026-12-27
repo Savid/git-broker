@@ -24,6 +24,11 @@ func (b *Broker) Run(ctx context.Context) {
 	}
 }
 
+// gone selects the sessions of machines that have not been seen for as long as
+// the longest session lasts. Accounts for several machines collect them. What a
+// limit says about such a session stays.
+const gone = "id != account AND state != 'open' AND max(until, held_until) <= ?1 - 2592000000"
+
 // Sweep closes and logs whatever has run out by now.
 func (b *Broker) Sweep(ctx context.Context) error {
 	now := b.opt.Now().UnixMilli()
@@ -34,7 +39,8 @@ func (b *Broker) Sweep(ctx context.Context) error {
 		EXISTS (SELECT 1 FROM sessions WHERE state = 'open' AND until <= ?1) OR
 		EXISTS (SELECT 1 FROM limits WHERE until > 0 AND until <= ?1) OR
 		EXISTS (SELECT 1 FROM approvals WHERE status = 'pending' AND expires_at <= ?1 OR status = 'allowed' AND until <= ?1) OR
-		EXISTS (SELECT 1 FROM tokens WHERE until <= ?1 - 86400000)`, now).Scan(&due)
+		EXISTS (SELECT 1 FROM tokens WHERE until <= ?1 - 86400000) OR
+		EXISTS (SELECT 1 FROM sessions WHERE `+gone+")", now).Scan(&due)
 	if err != nil || !due {
 		return err
 	}
@@ -49,6 +55,10 @@ func (b *Broker) Sweep(ctx context.Context) error {
 		}
 
 		if err = t.sweepApprovals(ctx); err != nil {
+			return err
+		}
+
+		if _, err = t.ExecContext(ctx, "DELETE FROM sessions WHERE "+gone, now); err != nil {
 			return err
 		}
 

@@ -196,6 +196,43 @@ lift the limit the copy works again.
 curl -K ~/.git-broker -X POST localhost:8081/api/v1/accounts/my-container/login | jq -r .login
 ```
 
+## Several machines with one login
+
+For sandboxes that come and go, one account can work on several machines at once.
+Set `"machines": 10` next to its `session`. Without it an account has one, as
+above.
+
+- **Each machine has its own session**, called `ACCOUNT@MACHINE`. It runs out, is
+  extended, limited and revoked by itself, and what you approve for one machine
+  does not count on another. Limits on the account, and revoking it, still cover
+  all of them. A no counts for one machine too: another can ask you the same.
+- **An address that was used before continues its old session**, with whatever is
+  left of its time, its approvals and its limits. A new sandbox can so find the
+  last one's extra access, or a session that ran out. Give sandboxes addresses
+  that are not used again, or a Tailscale device each, and approve for minutes
+  rather than hours.
+- **One machine too many is refused**, and the log says `token.refused`. The
+  others keep their places. A machine keeps its place until an hour after its
+  last token would have ended, also if you revoked that token: up to two hours
+  after it was last used. Allow for the sandboxes that ended in that time.
+  `GET /api/v1/sessions` shows who has a place, as `heldUntil`.
+- **A copied login is harder to notice, and can shut your machines out.** There is
+  no `token.moved`, only a `session.opened` from a machine you don't know. It
+  takes free places and keeps them for as long as it goes on fetching tokens, and
+  then your own are turned away. Replacing the login frees every place and stops
+  the copy. Every new machine also starts a full session without asking. Set
+  `machines` no higher than you need, and give such an account few grants.
+- **A revoked machine stays out** until you lift the limit on its session, and
+  its place is free. You can revoke one that was turned away as well, under the
+  name in the log. A no to extending a session is less: the machine can ask again
+  after an hour, and 30 days after its session ended it starts a new one. A
+  sandbox that comes back under another address, or as another Tailscale device,
+  is another machine: to shut out whoever has the login, replace the login or
+  revoke the account.
+- All machines of an account together can have 20 requests waiting for you.
+- Lowering the number, or going from one to several or back, ends the account's
+  sessions, and its machines start again.
+
 ## Keep the approving login away from agents
 
 **Whatever holds a login with the `approve` right can approve anything, and one
@@ -290,7 +327,8 @@ for. To allow every branch but `main`, use `["*", "!main"]`.
   The list is `botMention` in `internal/github/github.go`; check which bots a
   repo uses before you grant `pr` on it.
 - Containers that share an address look like one machine. A token copied from one
-  to the other works.
+  to the other works, and with one login they share a session and what you
+  approved for it, whatever `machines` says.
 - A signature is not tied to a repo, because a commit does not name one.
 - Commits in a repo's forks can be read through the repo, private forks
   included, by anyone who knows their ID. That is how GitHub stores forks.
@@ -298,7 +336,11 @@ for. To allow every branch but `main`, use `["*", "!main"]`.
   waiting push would change. The first push to a large repo can come up before
   its copy is there. Then the approval says so. A new branch or tag is compared
   with the default branch.
-- One account can run 32 requests at a time and have 3 pushes waiting. How many
+- One machine can fetch 100 tokens an hour, and what `-only` narrows one to can
+  have 4 KB. Containers that share a login by mistake push each other out with
+  every command, and use this up.
+- One account can run 32 requests at a time and have 3 pushes waiting, on all its
+  machines together. How many
   it makes over time is not limited, so it can use up GitHub's hourly allowance.
 - **The log is never shortened**, and each request adds about 1 KB. If an agent
   gets stuck in a loop and the disk fills up, git-broker refuses everything.
