@@ -223,6 +223,8 @@ func (b *Broker) Raise(ctx context.Context, c Client, needs []policy.Need, detai
 		d.Changes = []changes.Change{}
 	}
 
+	d = d.limitFiles()
+
 	err = b.write(ctx, func(ctx context.Context, t *tx) error {
 		// Its session may have ended while the details were read.
 		if _, err = load(ctx, t, c, t.now, nil); err != nil {
@@ -375,8 +377,13 @@ func (t *tx) saveAnswer(ctx context.Context, a Approval) error {
 		return err
 	}
 
-	if _, err = t.ExecContext(ctx, "UPDATE approvals SET status = ?, diff = '', answered_at = ?, answered_by = ?, once = ?, until = ? WHERE id = ?",
-		a.Status, millis(a.AnsweredAt), a.AnsweredBy, a.Once, millis(a.Until), id); err != nil {
+	details := a.Details
+	if a.Status != Allowed {
+		details = details.ended()
+	}
+
+	if _, err = t.ExecContext(ctx, "UPDATE approvals SET status = ?, details = ?, diff = '', answered_at = ?, answered_by = ?, once = ?, until = ? WHERE id = ?",
+		a.Status, toJSON(details), millis(a.AnsweredAt), a.AnsweredBy, a.Once, millis(a.Until), id); err != nil {
 		return err
 	}
 
@@ -437,7 +444,7 @@ func (t *tx) endApproval(ctx context.Context, a Approval, status Status, e Event
 		return err
 	}
 
-	if _, err = t.ExecContext(ctx, "UPDATE approvals SET status = ?, diff = '' WHERE id = ?", status, n); err != nil {
+	if _, err = t.ExecContext(ctx, "UPDATE approvals SET status = ?, details = ?, diff = '' WHERE id = ?", status, toJSON(a.ended()), n); err != nil {
 		return err
 	}
 

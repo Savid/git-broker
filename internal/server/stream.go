@@ -43,7 +43,7 @@ func (a *operations) ListEvents(ctx context.Context, params rest.ListEventsParam
 		return nil, err
 	}
 
-	return convert[rest.ListEventsOK](map[string]any{"events": page.Events, "prunedThrough": page.Pruned})
+	return convert[rest.ListEventsOK](map[string]any{"events": page.Events, "readTo": page.Through, "prunedThrough": page.Pruned})
 }
 
 // StreamEvents follows the log. Each stream reads it from the database at its

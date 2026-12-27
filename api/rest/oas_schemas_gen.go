@@ -274,7 +274,8 @@ type Approval struct {
 	// Whether it can be allowed once, for this very request. A client that asks ahead of a task, or only
 	// wants to read, can only be allowed for a while.
 	Exact bool `json:"exact"`
-	// What a push or a merge would change, worked out by git-broker from the commits themselves.
+	// What a push or a merge would change, worked out by git-broker from the commits themselves. Long
+	// lists of files are cut, which `note` says. Once the approval has ended, the lists are empty.
 	Changes []Change `json:"changes"`
 	// The API call that waits, if it is one, or with `sign` as its method the commit or tag to sign.
 	Request OptApprovalRequest `json:"request"`
@@ -468,7 +469,7 @@ func (s *Approval) SetUntil(val OptDateTime) {
 type ApprovalRequest struct {
 	Method string `json:"method"`
 	Path   string `json:"path"`
-	// What it sends, cut if it is long.
+	// What it sends, cut if it is long. Missing once the approval has ended.
 	Body OptString `json:"body"`
 }
 
@@ -726,6 +727,8 @@ type Event struct {
 	Limit    OptString `json:"limit"`
 	Request  OptInt64  `json:"request"`
 	Needs    []Need    `json:"needs"`
+	// How many more needs there were than fit in an event. A long name in `needs` ends in `[cut]`.
+	NeedsOmitted OptInt `json:"needsOmitted"`
 	// An account's grants after it was created or changed.
 	Grants []Grant   `json:"grants"`
 	Reason OptString `json:"reason"`
@@ -792,6 +795,11 @@ func (s *Event) GetRequest() OptInt64 {
 // GetNeeds returns the value of Needs.
 func (s *Event) GetNeeds() []Need {
 	return s.Needs
+}
+
+// GetNeedsOmitted returns the value of NeedsOmitted.
+func (s *Event) GetNeedsOmitted() OptInt {
+	return s.NeedsOmitted
 }
 
 // GetGrants returns the value of Grants.
@@ -872,6 +880,11 @@ func (s *Event) SetRequest(val OptInt64) {
 // SetNeeds sets the value of Needs.
 func (s *Event) SetNeeds(val []Need) {
 	s.Needs = val
+}
+
+// SetNeedsOmitted sets the value of NeedsOmitted.
+func (s *Event) SetNeedsOmitted(val OptInt) {
+	s.NeedsOmitted = val
 }
 
 // SetGrants sets the value of Grants.
@@ -1398,10 +1411,18 @@ func (s *ListApprovalsOK) SetApprovals(val []Approval) {
 }
 
 type ListEventsOK struct {
+	// How far the log was read. It can be higher than the last event's ID, or come without any events,
+	// because `type` and `account` left some out.
+	ReadTo int64 `json:"readTo"`
 	// The newest event that was removed from the log, or 0. Some older ones can still be there, because
 	// they were kept for longer.
 	PrunedThrough int64   `json:"prunedThrough"`
 	Events        []Event `json:"events"`
+}
+
+// GetReadTo returns the value of ReadTo.
+func (s *ListEventsOK) GetReadTo() int64 {
+	return s.ReadTo
 }
 
 // GetPrunedThrough returns the value of PrunedThrough.
@@ -1412,6 +1433,11 @@ func (s *ListEventsOK) GetPrunedThrough() int64 {
 // GetEvents returns the value of Events.
 func (s *ListEventsOK) GetEvents() []Event {
 	return s.Events
+}
+
+// SetReadTo sets the value of ReadTo.
+func (s *ListEventsOK) SetReadTo(val int64) {
+	s.ReadTo = val
 }
 
 // SetPrunedThrough sets the value of PrunedThrough.

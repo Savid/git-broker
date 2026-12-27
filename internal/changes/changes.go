@@ -166,14 +166,23 @@ func (r *Reader) refresh(ctx context.Context, c *heldCopy, bare, url, token stri
 	}
 }
 
+// fetch brings a copy up to date. One that fails leaves nothing behind, or a
+// repo that never gets here in time would take more room with every push.
 func fetch(ctx context.Context, bare, url, token string) error {
+	err := update(ctx, bare, url, token)
+	if err != nil {
+		err = errors.Join(err, removeLeftovers(bare))
+	}
+
+	return err
+}
+
+func update(ctx context.Context, bare, url, token string) error {
 	if err := os.MkdirAll(bare, 0o700); err != nil {
 		return err
 	}
 
-	// Nothing else works in this copy now, so a lock is from a fetch that was
-	// killed. git would refuse to go on.
-	if err := removeLocks(bare); err != nil {
+	if err := removeLeftovers(bare); err != nil {
 		return err
 	}
 
@@ -208,16 +217,37 @@ func fetch(ctx context.Context, bare, url, token string) error {
 
 var headIs = regexp.MustCompile(`^ref: (refs/heads/\S+)\tHEAD`)
 
-func removeLocks(dir string) error {
+// removeLeftovers removes what a fetch that was cut off leaves in a copy: locks,
+// which git would refuse to go on with, and the objects it had received so far,
+// which git never looks at again. Nothing else may work in the copy.
+func removeLeftovers(dir string) error {
 	root, err := os.OpenRoot(dir)
+	if gone(err) {
+		return nil
+	}
+
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
 
-	return fs.WalkDir(root.FS(), ".", func(path string, _ fs.DirEntry, err error) error {
-		if err == nil && strings.HasSuffix(path, ".lock") {
-			return root.Remove(path)
+	return fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+		if gone(err) {
+			return nil
+		}
+
+		if err != nil || d.IsDir() {
+			return err
+		}
+
+		// Below refs a branch can have such a name.
+		partial := strings.HasPrefix(path, "objects/") && strings.HasPrefix(d.Name(), "tmp_")
+		if !partial && !strings.HasSuffix(path, ".lock") {
+			return nil
+		}
+
+		if err = root.Remove(path); gone(err) {
+			return nil
 		}
 
 		return err

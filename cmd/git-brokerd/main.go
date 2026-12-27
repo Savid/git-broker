@@ -94,7 +94,7 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.signEmail, "sign-email", "", "sign only commits by this email; it has to be one of your GitHub account's")
 	fs.DurationVar(&o.hold, "hold", 90*time.Second, "how long a request waits for an approval")
 	fs.DurationVar(&o.keepLog, "keep-log", 90*24*time.Hour, "how long events and ended approvals are kept, at least 24h; 0 keeps them for ever")
-	fs.Int64Var(&o.maxLog, "max-log", 1024, "how many MB the log can take before the oldest requests are removed early; 0 for no limit")
+	fs.Int64Var(&o.maxLog, "max-log", 1024, "how many MB the log can take before the oldest events of the account that takes the most are removed early; 0 for no limit")
 	fs.Int64Var(&o.maxCopies, "max-copies", 10240, "how many MB the copies of repos can take before the least recently used ones are removed; 0 for no limit")
 	fs.StringVar(&o.tailscale, "tailscale-socket", "", "tell machines apart by Tailscale device, asking the tailscaled at this socket, instead of by address")
 	fs.StringVar(&o.fakeGitHub, "fake-github", "", "for tests: use the fake GitHub at this address instead of the real one")

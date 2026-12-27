@@ -60,6 +60,8 @@ type Event struct {
 	// Request is the event that allowed the request this one finishes.
 	Request int64         `json:"request,omitempty"`
 	Needs   []policy.Need `json:"needs,omitempty"`
+	// NeedsOmitted is how many more there were than fit in an event.
+	NeedsOmitted int `json:"needsOmitted,omitempty"`
 	// Grants are an account's, after it was created or changed.
 	Grants []policy.Grant `json:"grants,omitempty"`
 	Reason string         `json:"reason,omitempty"`
@@ -86,6 +88,7 @@ func ending(t time.Time) *time.Time {
 
 // event adds to the log, inside the change it describes.
 func (t *tx) event(ctx context.Context, e Event) (int64, error) {
+	e = e.shorten()
 	e.ID, e.At = 0, time.Time{}
 
 	data := toJSON(e)
@@ -96,7 +99,7 @@ func (t *tx) event(ctx context.Context, e Event) (int64, error) {
 		return 0, fmt.Errorf("event log: %w", err)
 	}
 
-	t.logged += int64(len(data)) + rowSize
+	t.logged[e.Account] += int64(len(data)) + rowSize
 
 	return res.LastInsertId()
 }

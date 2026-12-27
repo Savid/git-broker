@@ -433,9 +433,9 @@ paths:
       summary: Read the log
       description: >-
         Needs the `events` right. Oldest first, 100 at a time unless `limit`
-        says otherwise. To read on, pass the last event's ID as `after`. An
-        `after` past the newest event gets a 409: the log was restored from a
-        backup. The oldest events are removed after a while: if `prunedThrough`
+        says otherwise. To read on, pass `readTo` as `after`. An `after` past
+        the newest event gets a 409: the log was restored from a backup. The
+        oldest events are removed after a while: if `prunedThrough`
         is higher than your `after`, you may have missed some.
       security:
         - login: [events]
@@ -457,8 +457,15 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [events, prunedThrough]
+                required: [events, readTo, prunedThrough]
                 properties:
+                  readTo:
+                    type: integer
+                    format: int64
+                    description: >-
+                      How far the log was read. It can be higher than the last
+                      event's ID, or come without any events, because `type` and
+                      `account` left some out.
                   prunedThrough:
                     type: integer
                     format: int64
@@ -814,7 +821,8 @@ components:
           type: array
           description: >-
             What a push or a merge would change, worked out by git-broker from
-            the commits themselves.
+            the commits themselves. Long lists of files are cut, which `note`
+            says. Once the approval has ended, the lists are empty.
           items:
             $ref: '#/components/schemas/Change'
         request:
@@ -830,7 +838,7 @@ components:
               type: string
             body:
               type: string
-              description: What it sends, cut if it is long.
+              description: What it sends, cut if it is long. Missing once the approval has ended.
         note:
           type: string
           description: What git-broker could not work out. Treat it as a warning.
@@ -1092,6 +1100,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Need'
+        needsOmitted:
+          type: integer
+          description: >-
+            How many more needs there were than fit in an event. A long name in
+            `needs` ends in `[cut]`.
         grants:
           type: array
           description: An account's grants after it was created or changed.

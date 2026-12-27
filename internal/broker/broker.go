@@ -23,7 +23,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // the "sqlite" driver, in pure Go
@@ -69,8 +68,11 @@ type Broker struct {
 	read *sql.DB
 
 	openedAt int64 // the newest event when the database was opened
-	measured bool  // whether logSize includes what was there by then
-	logSize  atomic.Int64
+	measured bool  // whether sizes include what was there by then
+	sizes    logSizes
+	tooLarge chan struct{} // wakes whoever prunes
+	checked  time.Time     // when the age of events was last looked at
+	moved    time.Time     // when the clock was found to be far ahead
 
 	mu      sync.Mutex
 	changed chan struct{} // closed and replaced after every write
@@ -108,7 +110,7 @@ func Open(ctx context.Context, log *slog.Logger, path string, opt Options) (*Bro
 
 	db.SetMaxOpenConns(1)
 
-	b := &Broker{log: log, opt: opt, db: db, changed: make(chan struct{})}
+	b := &Broker{log: log, opt: opt, db: db, changed: make(chan struct{}), tooLarge: make(chan struct{}, 1)}
 	if err = b.migrate(ctx); err != nil {
 		_ = db.Close()
 
@@ -137,11 +139,11 @@ func (b *Broker) migrate(ctx context.Context) error {
 
 		switch version {
 		case schemaVersion:
-			_, err := t.ExecContext(ctx, prunedTable)
+			_, err := t.ExecContext(ctx, pruningSchema)
 
 			return err
 		case 0:
-			_, err := t.ExecContext(ctx, schema+"\n"+prunedTable+"\nPRAGMA user_version = "+strconv.Itoa(schemaVersion)+";")
+			_, err := t.ExecContext(ctx, schema+pruningSchema+"\nPRAGMA user_version = "+strconv.Itoa(schemaVersion)+";")
 
 			return err
 		}
@@ -164,7 +166,7 @@ type querier interface {
 type tx struct {
 	*sql.Tx
 	now    time.Time
-	logged int64 // bytes that this adds to the log
+	logged map[string]int64 // bytes that this adds to the log, by account
 }
 
 // write runs fn in a transaction and then wakes everyone who waits on a
@@ -178,7 +180,7 @@ func (b *Broker) write(ctx context.Context, fn func(ctx context.Context, t *tx) 
 		return fmt.Errorf("database: %w", err)
 	}
 
-	t := &tx{Tx: dbtx, now: b.opt.Now()}
+	t := &tx{Tx: dbtx, now: b.opt.Now(), logged: map[string]int64{}}
 	if err = fn(ctx, t); err != nil {
 		_ = dbtx.Rollback()
 
@@ -189,7 +191,12 @@ func (b *Broker) write(ctx context.Context, fn func(ctx context.Context, t *tx) 
 		return fmt.Errorf("database: %w", err)
 	}
 
-	b.logSize.Add(t.logged)
+	if size := b.sizes.add(t.logged); b.opt.MaxLog > 0 && size > b.opt.MaxLog {
+		select {
+		case b.tooLarge <- struct{}{}:
+		default: // it has been told
+		}
+	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()

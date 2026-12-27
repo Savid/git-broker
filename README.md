@@ -290,14 +290,23 @@ everything:
 | Flag | Default | What is removed |
 | --- | --- | --- |
 | `-keep-log` | `2160h` (90 days) | Events, and approvals that ended, once they are older |
-| `-max-log` | `1024` MB | The oldest events above that size, however new. At about 1 KB a request, that is about a million requests |
+| `-max-log` | `1024` MB | Above that size, the oldest events and ended approvals of the account that takes the most, however new |
 | `-max-copies` | `10240` MB | The copies of repos that were used longest ago. They are fetched again when a push needs them |
 
-- Events about a limit, a session or an approval that is still in force stay.
-- An agent stuck in a loop can fill the log and push out older requests, its own
-  and those of others. It never pushes out what you did, such as answers, limits
-  and changes to accounts, and the daemon's log warns when it happens. To keep
-  every request, follow the event stream with a tool that saves it elsewhere.
+- Events about a limit you set, a session or an approval that is still in force
+  stay.
+- 1 GB is about 1.7 million ordinary requests, or 270,000 made as large as
+  possible. An agent can make that many within minutes. **It then erases its
+  own past first**, the evidence of what it did included, and no other
+  account's while it takes more than they do. `-max-log` never removes changes
+  to accounts and logins, limits you set or lift, or what you revoke, but it
+  does remove your answers to the agent's requests. The daemon's log warns when
+  it happens. To keep everything, follow the event stream with a tool that saves
+  it elsewhere.
+- If the clock moves ahead by more than a day, nothing is removed by age for a
+  day, and the daemon's log says so. A wrong clock can be put right until then.
+- An approval that has ended keeps which commits it was about, but not the list
+  of files or the request's body.
 - A tool that follows the log and was away for too long gets `stream.missed`.
 - The database file does not get smaller; the room is used again. The copy used
   last always stays, so one large repo can go over the limit.

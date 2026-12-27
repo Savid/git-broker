@@ -54,7 +54,7 @@ CREATE TABLE approvals (
 	session      TEXT NOT NULL,
 	machine      TEXT NOT NULL,
 	needs        TEXT NOT NULL, -- JSON list
-	details      TEXT NOT NULL, -- JSON
+	details      TEXT NOT NULL, -- JSON, shortened once it has ended
 	diff         TEXT NOT NULL, -- cleared once answered
 	status       TEXT NOT NULL CHECK (status IN ('pending', 'allowed', 'refused', 'used', 'expired', 'revoked')),
 	requested_at INTEGER NOT NULL,

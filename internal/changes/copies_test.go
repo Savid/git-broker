@@ -2,6 +2,8 @@ package changes_test
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,5 +144,64 @@ func TestCopiesAtStart(t *testing.T) {
 		r := changes.NewReader(t.Context(), slog.New(slog.DiscardHandler), dir, tc.size)
 		wantCopies(t, dir, tc.left...)
 		r.Close()
+	}
+}
+
+// What a fetch had received when it was cut off goes, at once and not only
+// before the next one, which may never come. A branch can have such a name.
+func TestBrokenFetch(t *testing.T) {
+	t.Parallel()
+
+	fake, broken := github(t), atomic.Bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if broken.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+
+			return
+		}
+
+		fake.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	r, dir := newReader(t)
+	id, pack := commit(t, map[string][]byte{"f": []byte("x\n")})
+
+	read := func() error {
+		_, _, _, err := r.Read(t.Context(), "a", srv.URL+"/savid/a", "real", []changes.Update{{Old: none, New: id, Ref: "refs/heads/x"}}, bytes.NewReader(pack))
+
+		return err
+	}
+
+	if err := read(); err != nil {
+		t.Fatal(err)
+	}
+
+	left := []string{"objects/pack/tmp_pack_abc", "objects/pack/tmp_idx_abc", "objects/ab/tmp_obj_abc", "config.lock"}
+	branch := filepath.Join(dir, "a", "refs", "heads", "tmp_branch")
+
+	for _, fails := range []bool{true, false} {
+		broken.Store(fails)
+
+		for _, name := range append(left, "refs/heads/tmp_branch") {
+			path := filepath.Join(dir, "a", filepath.FromSlash(name))
+			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(id+"\n"), 0o400)); err != nil && !errors.Is(err, fs.ErrPermission) {
+				t.Fatal(err)
+			}
+		}
+
+		if err := read(); (err != nil) != fails {
+			t.Errorf("reading: %v", err)
+		}
+
+		for _, name := range left {
+			if _, err := os.Stat(filepath.Join(dir, "a", filepath.FromSlash(name))); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s is still there after a fetch that fails (%v)", name, fails)
+			}
+		}
+
+		if _, err := os.Stat(branch); fails && err != nil {
+			t.Errorf("a branch is gone: %v", err)
+		}
 	}
 }

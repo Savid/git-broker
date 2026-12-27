@@ -228,7 +228,15 @@ func TestStreamAfterPruning(t *testing.T) {
 	start := watching.want("stream.ready")
 
 	note("old, but after the reader began")
-	l.later(72 * time.Hour)
+
+	for range 3 { // as it passes while git-broker runs
+		if err := l.broker.Prune(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		l.later(24*time.Hour - time.Minute)
+	}
+
 	note("new")
 
 	if err := l.broker.Prune(t.Context()); err != nil {
@@ -258,10 +266,16 @@ func TestStreamAfterPruning(t *testing.T) {
 
 	var page struct {
 		Events        []event
+		ReadTo        int64
 		PrunedThrough int64
 	}
 
 	if code := savid.call(http.MethodGet, "/events?after="+start.id, nil, &page); code != http.StatusOK || len(page.Events) == 0 || page.PrunedThrough <= start.event.ID {
+		t.Errorf("got %+v", page)
+	}
+
+	// A filter that finds nothing does not hold a reader back.
+	if code := savid.call(http.MethodGet, "/events?type=login.refused", nil, &page); code != http.StatusOK || len(page.Events) != 0 || page.ReadTo <= page.PrunedThrough {
 		t.Errorf("got %+v", page)
 	}
 
