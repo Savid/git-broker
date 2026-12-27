@@ -1,0 +1,80 @@
+-- Times are Unix milliseconds; 0 means none. Secrets are kept as SHA-256
+-- hashes, which is enough because they are random, never chosen by a person.
+
+CREATE TABLE logins (
+	name       TEXT PRIMARY KEY,
+	hash       TEXT NOT NULL UNIQUE,
+	rights     TEXT NOT NULL, -- JSON list
+	machine    TEXT NOT NULL, -- the only machine it works from
+	created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE accounts (
+	name       TEXT PRIMARY KEY,
+	hash       TEXT NOT NULL UNIQUE,
+	session_ms INTEGER NOT NULL,
+	grants     TEXT NOT NULL, -- JSON list
+	created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE sessions (
+	id        TEXT PRIMARY KEY,
+	account   TEXT NOT NULL REFERENCES accounts (name) ON DELETE CASCADE,
+	opened_at INTEGER NOT NULL,
+	until     INTEGER NOT NULL,
+	state     TEXT NOT NULL CHECK (state IN ('open', 'expired', 'revoked'))
+) STRICT;
+
+CREATE TABLE tokens (
+	id      INTEGER PRIMARY KEY AUTOINCREMENT,
+	hash    TEXT NOT NULL UNIQUE,
+	session TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+	machine TEXT NOT NULL,
+	until   INTEGER NOT NULL,
+	revoked INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TABLE limits (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	on_kind    TEXT NOT NULL,
+	on_id      TEXT NOT NULL,
+	stop       INTEGER NOT NULL,
+	scope      TEXT NOT NULL, -- JSON
+	set_by     TEXT NOT NULL,
+	why        TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	until      INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX limits_by_target ON limits (on_kind, on_id);
+
+CREATE TABLE approvals (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	account      TEXT NOT NULL,
+	session      TEXT NOT NULL,
+	machine      TEXT NOT NULL,
+	needs        TEXT NOT NULL, -- JSON list
+	details      TEXT NOT NULL, -- JSON
+	diff         TEXT NOT NULL, -- cleared once answered
+	status       TEXT NOT NULL CHECK (status IN ('pending', 'allowed', 'refused', 'used', 'expired', 'revoked')),
+	requested_at INTEGER NOT NULL,
+	expires_at   INTEGER NOT NULL,
+	answered_at  INTEGER NOT NULL DEFAULT 0,
+	answered_by  TEXT NOT NULL DEFAULT '',
+	once         INTEGER NOT NULL DEFAULT 0,
+	until        INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE INDEX approvals_by_session ON approvals (session, status);
+
+-- The full record. Rows are only ever added.
+CREATE TABLE events (
+	id      INTEGER PRIMARY KEY AUTOINCREMENT,
+	at      INTEGER NOT NULL,
+	type    TEXT NOT NULL,
+	account TEXT NOT NULL,
+	data    TEXT NOT NULL -- JSON
+) STRICT;
+
+CREATE INDEX events_by_account ON events (account, id);
+CREATE INDEX events_by_type ON events (type, id);

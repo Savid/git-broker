@@ -1,0 +1,27 @@
+# Install as /etc/systemd/system/git-brokerd.service, and put your own host name
+# and email in. Then: sudo systemctl daemon-reload && sudo systemctl enable --now git-brokerd
+[Unit]
+Description=git-broker
+After=network-online.target
+Wants=network-online.target
+# Keep trying: nothing works without it.
+StartLimitIntervalSec=0
+
+[Service]
+User=git-broker
+ExecStart=/usr/local/bin/git-brokerd -url https://HOST.TAILNET.ts.net -sign-email YOU@example.com \
+    -tls-cert /var/lib/git-broker/tls.pem -tls-key /var/lib/git-broker/tls.key
+# Port 443 without root. It belongs to the service, so a new binary keeps it.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+StateDirectory=git-broker
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,1107 @@
+openapi: 3.1.0
+info:
+  title: git-broker management API
+  version: 0.1.0
+  license:
+    name: MIT
+    identifier: MIT
+  description: >-
+    Everything needed to run git-broker: accounts and their grants, approvals,
+    limits, revoking, and the event log with its live stream. Tools that notify
+    someone, ask for approvals, watch for trouble or review requests are built
+    on this.
+
+
+    It listens on its own address, apart from the one git and gh use, and
+    service accounts cannot use it. Send a management login as
+    `Authorization: Bearer gbm_…`. Logins are made with `git-brokerd login add`
+    on git-broker's own host, never here. Each works from one machine and has
+    only the rights it was given; each operation below names the one right it
+    needs. Every change is logged with the login that made it.
+
+
+    **Whatever holds a login with the `approve` right can approve anything, and
+    one with `manage` can widen any account.** Keep both where no agent can
+    reach them.
+
+
+    Repos start with their server, as in `github.com/savid/a`. Durations look
+    like `90s`, `30m` or `12h`. Text in requests, such as branch names, pull
+    request titles and diffs, is written by agents and others: show it as
+    text, never as markup.
+
+
+    A request with a field that is not described here is refused. Answers and
+    events can gain fields, and the log new event types, so ignore those you do
+    not know.
+servers:
+  - url: /
+    description: The management address
+security:
+  - login: [manage]
+tags:
+  - name: approvals
+    description: Requests for more than an account's grants allow.
+  - name: accounts
+    description: Service accounts and what they may do by themselves.
+  - name: limits
+    description: Limits that take access away, and revoking.
+  - name: events
+    description: The log of everything that happened, and its live stream.
+  - name: system
+    description: Daemon health.
+paths:
+  /api/v1/health:
+    get:
+      operationId: getHealth
+      tags: [system]
+      summary: Report daemon health
+      security: []
+      responses:
+        '200':
+          description: The daemon is serving.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/approvals:
+    get:
+      operationId: listApprovals
+      tags: [approvals]
+      summary: List approvals, newest first
+      description: Needs the `approve` right. Diffs are left out; get one approval for its diff.
+      security:
+        - login: [approve]
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/ApprovalStatus'
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: The approvals.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [approvals]
+                properties:
+                  approvals:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Approval'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/approvals/{id}:
+    get:
+      operationId: getApproval
+      tags: [approvals]
+      summary: Read one approval, with its diff while it waits
+      description: Needs the `approve` right.
+      security:
+        - login: [approve]
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '200':
+          description: The approval.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/approvals/{id}/answer:
+    post:
+      operationId: answerApproval
+      tags: [approvals]
+      summary: Allow or refuse a waiting request
+      description: >-
+        Needs the `approve` right. The waiting client carries on at once, or
+        picks the answer up when it runs the same command again. The first
+        answer counts; a later one gets a 409.
+
+
+        git-broker trusts whoever holds the login. A proof from the person who
+        decided, such as a passkey signature over the approval's ID and the
+        answer, can be added to this body later without breaking clients.
+      security:
+        - login: [approve]
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Answer'
+      responses:
+        '200':
+          description: The approval, answered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/approvals/{id}/revoke:
+    post:
+      operationId: revokeApproval
+      tags: [limits]
+      summary: End extra access, or take a waiting request away
+      description: >-
+        Needs the `manage` right. A request that relies on it is cut off, even
+        if the access was spent or ran out since the request began.
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '204':
+          description: It has ended.
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/accounts:
+    get:
+      operationId: listAccounts
+      tags: [accounts]
+      summary: List service accounts
+      description: Needs the `manage` right.
+      responses:
+        '200':
+          description: The accounts, by name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accounts]
+                properties:
+                  accounts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Account'
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: createAccount
+      tags: [accounts]
+      summary: Create a service account
+      description: >-
+        Needs the `manage` right. The answer holds the account's login, which
+        is not kept and cannot be read again. Add its signing key to GitHub to
+        have its commits shown as verified.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewAccount'
+      responses:
+        '201':
+          description: The account and its login.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedAccount'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/accounts/{name}:
+    parameters:
+      - $ref: '#/components/parameters/AccountName'
+    get:
+      operationId: getAccount
+      tags: [accounts]
+      summary: Read a service account
+      description: Needs the `manage` right.
+      responses:
+        '200':
+          description: The account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        default:
+          $ref: '#/components/responses/Problem'
+    put:
+      operationId: updateAccount
+      tags: [accounts]
+      summary: Replace an account's grants and session length
+      description: >-
+        Needs the `manage` right. It applies to the next request, and cuts off
+        running ones that it no longer allows. Approvals already given stay
+        until they end or are revoked. A shorter session length also cuts the
+        open session to at most that long from now.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountSettings'
+      responses:
+        '200':
+          description: The account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        default:
+          $ref: '#/components/responses/Problem'
+    delete:
+      operationId: deleteAccount
+      tags: [accounts]
+      summary: Delete an account with its login, sessions, tokens and signing key
+      description: Needs the `manage` right.
+      responses:
+        '204':
+          description: The account is gone.
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/accounts/{name}/login:
+    post:
+      operationId: replaceAccountLogin
+      tags: [accounts]
+      summary: Replace an account's login after a leak
+      description: Needs the `manage` right. The old login and every token it fetched stop working.
+      parameters:
+        - $ref: '#/components/parameters/AccountName'
+      responses:
+        '200':
+          description: The new login, which is not kept.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [login]
+                properties:
+                  login:
+                    type: string
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/accounts/{name}/revoke:
+    post:
+      operationId: revokeAccount
+      tags: [limits]
+      summary: End every session of an account and stop it
+      description: >-
+        Needs the `manage` right. The answer is the limit that keeps it
+        stopped; lift that limit to let it start again.
+      parameters:
+        - $ref: '#/components/parameters/AccountName'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reason'
+      responses:
+        '200':
+          description: The limit that keeps it stopped.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Limit'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/sessions:
+    get:
+      operationId: listSessions
+      tags: [accounts]
+      summary: List sessions with their working tokens
+      description: Needs the `manage` right.
+      responses:
+        '200':
+          description: The sessions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Session'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/sessions/{id}/revoke:
+    post:
+      operationId: revokeSession
+      tags: [limits]
+      summary: End a session, its tokens and its approvals, and stop it
+      description: >-
+        Needs the `manage` right. The answer is the limit that keeps it
+        stopped; lift that limit to let it start again.
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Reason'
+      responses:
+        '200':
+          description: The limit that keeps it stopped.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Limit'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/tokens/{id}/revoke:
+    post:
+      operationId: revokeToken
+      tags: [limits]
+      summary: End one token
+      description: >-
+        Needs the `manage` right. Its machine can fetch another, so this is for
+        a token that leaked. To stop the machine, revoke its session.
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '204':
+          description: The token is dead.
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/limits:
+    get:
+      operationId: listLimits
+      tags: [limits]
+      summary: List the limits in force
+      description: Needs the `manage` right.
+      responses:
+        '200':
+          description: The limits.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [limits]
+                properties:
+                  limits:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Limit'
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: setLimit
+      tags: [limits]
+      summary: Take access away
+      description: >-
+        Needs the `limits` right, which cannot lift a limit. It applies to the
+        next request, and cuts off running ones that it no longer allows.
+      security:
+        - login: [limits]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewLimit'
+      responses:
+        '201':
+          description: The limit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Limit'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/limits/{id}:
+    delete:
+      operationId: liftLimit
+      tags: [limits]
+      summary: Lift a limit
+      description: Needs the `manage` right, because it gives access back.
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '204':
+          description: The limit is gone.
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/events:
+    get:
+      operationId: listEvents
+      tags: [events]
+      summary: Read the log
+      description: >-
+        Needs the `events` right. Oldest first, 100 at a time unless `limit`
+        says otherwise. To read on, pass the last event's ID as `after`. An
+        `after` past the newest event gets a 409: the log was restored from a
+        backup.
+      security:
+        - login: [events]
+      parameters:
+        - $ref: '#/components/parameters/After'
+        - $ref: '#/components/parameters/EventTypes'
+        - $ref: '#/components/parameters/EventAccounts'
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        '200':
+          description: The events.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Event'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/events/stream:
+    get:
+      operationId: streamEvents
+      tags: [events]
+      summary: Follow the log live
+      description: >-
+        Needs the `events` right. Server-sent events, each with its ID and its
+        type. To miss nothing, reconnect with the last ID you saw in
+        `Last-Event-ID`, as browsers do by themselves, or in `after`. Without
+        either, the stream starts with what happens next. An ID past the newest
+        event gets a 409: the log was restored from a backup, and IDs are used
+        again. Then read it again from 0.
+
+
+        The first event is always `stream.ready`, whose ID is where the stream
+        starts: keep it, so that you can catch up even if you are cut off
+        before anything happens. A `: ping` comment keeps idle connections
+        open. A reader that stops reading is cut off after a few seconds, and
+        never holds up git or gh.
+      security:
+        - login: [events]
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          description: The last event you saw. It wins over `after`.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - $ref: '#/components/parameters/After'
+        - $ref: '#/components/parameters/EventTypes'
+        - $ref: '#/components/parameters/EventAccounts'
+      responses:
+        '200':
+          description: The events, as they happen.
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/Event'
+        default:
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    login:
+      type: http
+      scheme: bearer
+      description: >-
+        A management login. Its rights are any of `events` (read the log and
+        its stream), `limits` (add limits), `approve` (read and answer
+        approvals) and `manage` (change accounts, lift limits, revoke). No
+        right includes another.
+  parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 100
+    AccountName:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 63
+    After:
+      name: after
+      in: query
+      description: Only events after this ID.
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+    EventTypes:
+      name: type
+      in: query
+      description: Only these types. Repeat it for several.
+      schema:
+        type: array
+        items:
+          $ref: '#/components/schemas/EventType'
+    EventAccounts:
+      name: account
+      in: query
+      description: Only these accounts. Repeat it for several.
+      schema:
+        type: array
+        maxItems: 100
+        items:
+          type: string
+  responses:
+    Problem:
+      description: An error, as an RFC 9457 problem.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Health:
+      type: object
+      required: [status, version, at]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        version:
+          type: string
+          description: The build's version.
+          examples: ['0.1.0']
+        at:
+          type: string
+          format: date-time
+          description: The daemon's clock when it answered.
+    Duration:
+      type: string
+      description: A duration such as 90s, 30m or 12h.
+      pattern: '^([0-9]+h)?([0-9]+m)?([0-9]+s)?$'
+      minLength: 2
+      maxLength: 20
+      examples: [12h]
+    Action:
+      type: string
+      description: >-
+        `read` a repo; `pr`, write issues, pull requests, comments and labels;
+        `review`, approve or reject a pull request; `push` to a branch;
+        `merge`, merge a pull request or command a bot; `ci`, run workflows and
+        set statuses; `release`, change tags and releases; `sign` commits.
+      enum: [read, pr, review, push, merge, ci, release, sign]
+    Scope:
+      type: object
+      additionalProperties: false
+      description: A set of repos, actions and branches.
+      properties:
+        repos:
+          type: array
+          description: Repos, or every repo of an owner, including ones created later.
+          items:
+            type: string
+          examples: [[github.com/savid/a, 'github.com/savid/*']]
+        can:
+          type: array
+          items:
+            $ref: '#/components/schemas/Action'
+        branches:
+          type: array
+          description: >-
+            Branches to push to and merge into: a name, a prefix, or `*`. A `!`
+            in front excludes one, and always wins. Names go without
+            `refs/heads/`.
+          items:
+            type: string
+          examples: [['agent/*'], ['*', '!main']]
+    Grant:
+      type: object
+      additionalProperties: false
+      description: Standing access. What no grant covers is refused.
+      required: [can]
+      properties:
+        repos:
+          type: array
+          description: Repos, or every repo of an owner, including ones created later. Signing takes none.
+          items:
+            type: string
+        can:
+          type: array
+          items:
+            $ref: '#/components/schemas/Action'
+        branches:
+          type: array
+          description: >-
+            Goes with `push` and `merge`, and only with them: the branch that is
+            pushed to, or that a pull request is merged into.
+          items:
+            type: string
+        ask:
+          type: boolean
+          default: false
+          description: >-
+            Wait for an approval each time. An account is refused if another of
+            its grants allows the same without asking.
+        publicOnly:
+          type: boolean
+          default: false
+          description: Leave out private repos.
+    AccountSettings:
+      type: object
+      additionalProperties: false
+      required: [session, grants]
+      properties:
+        session:
+          $ref: '#/components/schemas/Duration'
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/Grant'
+    NewAccount:
+      type: object
+      additionalProperties: false
+      required: [name, session, grants]
+      properties:
+        name:
+          type: string
+          description: Lower-case letters, digits and hyphens.
+          maxLength: 63
+        session:
+          $ref: '#/components/schemas/Duration'
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/Grant'
+    Account:
+      type: object
+      required: [name, session, grants, signingKey, createdAt]
+      properties:
+        name:
+          type: string
+        session:
+          type: string
+          description: How long a session lasts before it has to be extended.
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/Grant'
+        signingKey:
+          type: string
+          description: >-
+            The public SSH key this account's commits are signed with. Empty if
+            its file is missing. Then delete the account and create it again.
+        createdAt:
+          type: string
+          format: date-time
+    CreatedAccount:
+      type: object
+      required: [account, login]
+      properties:
+        account:
+          $ref: '#/components/schemas/Account'
+        login:
+          type: string
+          description: What the account's machine fetches its tokens with. It is not kept.
+    Session:
+      type: object
+      required: [id, account, state, openedAt, until, tokens]
+      properties:
+        id:
+          type: string
+        account:
+          type: string
+        state:
+          type: string
+          enum: [open, expired, revoked]
+        openedAt:
+          type: string
+          format: date-time
+        until:
+          type: string
+          format: date-time
+        tokens:
+          type: array
+          items:
+            type: object
+            required: [id, machine, until]
+            properties:
+              id:
+                type: string
+                description: The token's name in the log. The token itself is not kept.
+              machine:
+                type: string
+                description: The only machine it works from.
+              until:
+                type: string
+                format: date-time
+    Need:
+      type: object
+      description: One thing a request would do, read from the request itself.
+      required: [action]
+      properties:
+        action:
+          type: string
+          description: An `Action`, or `extend` to continue a session that ran out.
+          enum: [read, pr, review, push, merge, ci, release, sign, extend]
+        repo:
+          type: string
+          description: The server and the repo.
+          examples: [github.com/savid/a]
+        ref:
+          type: string
+          description: >-
+            The branch it pushes to or merges into, or `*` for an API write that
+            could change any branch and for text that commands a bot.
+        detail:
+          type: string
+          description: What exactly, such as the commit or the pull request.
+          examples: [863714e to main]
+        digest:
+          type: string
+          description: Tells one exact request from another.
+    ApprovalStatus:
+      type: string
+      description: >-
+        `pending` waits for an answer. `allowed` is extra access in force.
+        `used` was allowed once and spent. `expired` was never answered, or
+        ran out.
+      enum: [pending, allowed, refused, used, expired, revoked]
+    Approval:
+      type: object
+      required: [id, status, account, session, machine, needs, exact, changes, requestedAt, expiresAt, once]
+      properties:
+        id:
+          type: string
+          examples: [a-5]
+        status:
+          $ref: '#/components/schemas/ApprovalStatus'
+        account:
+          type: string
+        session:
+          type: string
+        machine:
+          type: string
+          description: The machine that asks.
+        needs:
+          type: array
+          description: What it asks for, past its grants. The answer covers all of it.
+          items:
+            $ref: '#/components/schemas/Need'
+        exact:
+          type: boolean
+          description: >-
+            Whether it can be allowed once, for this very request. A client
+            that asks ahead of a task, or only wants to read, can only be
+            allowed for a while.
+        changes:
+          type: array
+          description: >-
+            What a push or a merge would change, worked out by git-broker from
+            the commits themselves.
+          items:
+            $ref: '#/components/schemas/Change'
+        request:
+          type: object
+          description: >-
+            The API call that waits, if it is one, or with `sign` as its method
+            the commit or tag to sign.
+          required: [method, path]
+          properties:
+            method:
+              type: string
+            path:
+              type: string
+            body:
+              type: string
+              description: What it sends, cut if it is long.
+        note:
+          type: string
+          description: What git-broker could not work out. Treat it as a warning.
+        diff:
+          type: string
+          description: The change itself, cut if it is long. Only on a single approval that waits.
+        requestedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+          description: When the question goes away unanswered.
+        answeredAt:
+          type: string
+          format: date-time
+        answeredBy:
+          type: string
+          description: The management login that answered.
+        once:
+          type: boolean
+          description: Whether it was allowed for one use.
+        until:
+          type: string
+          format: date-time
+          description: When the extra access ends.
+    Change:
+      type: object
+      required: [ref, rewritesHistory, files]
+      properties:
+        ref:
+          type: string
+          description: The branch or tag, or the pull request.
+        oldCommit:
+          type: string
+          description: >-
+            Missing for a new branch or tag. Its files and diff are what the
+            default branch does not have.
+        newCommit:
+          type: string
+          description: Missing when the branch is deleted.
+        rewritesHistory:
+          type: boolean
+          description: A force push, which drops commits.
+        files:
+          type: array
+          items:
+            type: object
+            required: [path, additions, deletions]
+            properties:
+              path:
+                type: string
+              additions:
+                type: integer
+              deletions:
+                type: integer
+    Answer:
+      type: object
+      additionalProperties: false
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [allow, refuse]
+        for:
+          description: >-
+            Allow the same action, repo and branch for this long, up to 24h.
+            Without it, only this exact request is allowed, once. Leave it out
+            to extend a session, which always gets the account's own length.
+
+            For a branch, that includes force pushes and deleting it, and
+            merging any pull request into it.
+          $ref: '#/components/schemas/Duration'
+    Reason:
+      type: object
+      additionalProperties: false
+      properties:
+        why:
+          type: string
+          maxLength: 500
+          description: Shown to the client and in the log.
+    Target:
+      type: object
+      additionalProperties: false
+      description: What a limit applies to.
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [token, session, account, everyone]
+        id:
+          type: string
+          description: Missing for everyone.
+    NewLimit:
+      type: object
+      additionalProperties: false
+      description: Has either `stop` or something in `only`.
+      required: [on]
+      properties:
+        on:
+          $ref: '#/components/schemas/Target'
+        stop:
+          type: boolean
+          default: false
+          description: Leave nothing.
+        only:
+          description: What is left. An empty list in it does not restrict.
+          $ref: '#/components/schemas/Scope'
+        why:
+          type: string
+          maxLength: 500
+          description: Shown to the client and in the log.
+        for:
+          description: How long it lasts. Without it, until someone lifts it.
+          $ref: '#/components/schemas/Duration'
+    Limit:
+      type: object
+      required: [id, on, stop, only, by, why, createdAt]
+      properties:
+        id:
+          type: string
+          examples: [l-3]
+        on:
+          $ref: '#/components/schemas/Target'
+        stop:
+          type: boolean
+        only:
+          $ref: '#/components/schemas/Scope'
+        by:
+          type: string
+          description: The login that set it, or the account that narrowed its own token.
+        why:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        until:
+          type: string
+          format: date-time
+    EventType:
+      type: string
+      description: >-
+        What happened.
+
+
+        - `request.allowed`: a request may go ahead. It is written before the
+        request is passed on.
+
+        - `request.refused`: `reason` names what said no.
+
+        - `request.finished`: an allowed request ended. `request` is the ID of
+        its `request.allowed`. `reason` says what went wrong, which GitHub can
+        answer with a status of 200.
+
+        - `approval.requested`: a request waits for an answer. Read it by its
+        ID in `approval`.
+
+        - `approval.allowed`, `approval.refused`: `by` answered it.
+
+        - `approval.expired`: nobody answered.
+
+        - `approval.ended`: extra access was used, ran out or was revoked.
+
+        - `limit.set`, `limit.lifted`, `limit.ended`: a limit was added,
+        removed, or ran out.
+
+        - `session.opened`, `session.extended`, `session.expired`,
+        `session.revoked`.
+
+        - `token.issued`, `token.revoked`.
+
+        - `token.moved`: a session moved to another machine, and its old tokens
+        died.
+
+        - `token.refused`: a token was used from another machine than its own.
+        It may have been copied.
+
+        - `account.created`, `account.changed`, `account.deleted`.
+
+        - `login.created`, `login.deleted`: a management login. `by` is its
+        name.
+
+        - `login.refused`: a management login was used from another machine
+        than its own.
+
+        - `stream.ready`: only in the stream, never in the log.
+      enum:
+        - request.allowed
+        - request.refused
+        - request.finished
+        - approval.requested
+        - approval.allowed
+        - approval.refused
+        - approval.expired
+        - approval.ended
+        - limit.set
+        - limit.lifted
+        - limit.ended
+        - session.opened
+        - session.extended
+        - session.expired
+        - session.revoked
+        - token.issued
+        - token.moved
+        - token.revoked
+        - token.refused
+        - account.created
+        - account.changed
+        - account.deleted
+        - login.created
+        - login.deleted
+        - login.refused
+        - stream.ready
+    Event:
+      type: object
+      description: >-
+        One line of the log. It never holds a token, a key or a file's
+        contents. It does hold the names of repos, branches and files.
+      required: [id, at, type]
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Rises with every event.
+        at:
+          type: string
+          format: date-time
+        type:
+          $ref: '#/components/schemas/EventType'
+        account:
+          type: string
+        session:
+          type: string
+        token:
+          type: string
+          description: The token's ID, never the token.
+        machine:
+          type: string
+        by:
+          type: string
+          description: The management login that did it.
+        approval:
+          type: string
+          description: >-
+            The approval this is about, or that an allowed request needed. A
+            request can need several, with a space between them.
+        limit:
+          type: string
+        request:
+          type: integer
+          format: int64
+        needs:
+          type: array
+          items:
+            $ref: '#/components/schemas/Need'
+        grants:
+          type: array
+          description: An account's grants after it was created or changed.
+          items:
+            $ref: '#/components/schemas/Grant'
+        reason:
+          type: string
+        status:
+          type: integer
+          description: The HTTP status GitHub, or git-broker, answered with.
+        until:
+          type: string
+          format: date-time
+    Problem:
+      type: object
+      description: RFC 9457 problem details.
+      required: [title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+          default: about:blank
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 100
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri

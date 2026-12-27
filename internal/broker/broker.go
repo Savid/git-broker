@@ -1,0 +1,334 @@
+// Package broker keeps git-broker's state: accounts, sessions, tokens, limits,
+// approvals, management logins and the event log. It applies pkg/policy to
+// that state and records every outcome.
+//
+// All of it lives in one SQLite file, so that a change and its log entry are
+// saved together or not at all.
+package broker
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite" // the "sqlite" driver, in pure Go
+
+	"github.com/savid/git-broker/pkg/policy"
+)
+
+//go:embed schema.sql
+var schema string
+
+const schemaVersion = 1
+
+// The errors callers turn into HTTP answers.
+var (
+	ErrUnauthenticated = errors.New("not a valid login or token")
+	ErrNotFound        = errors.New("not found")
+	ErrConflict        = errors.New("conflict")
+	ErrInvalid         = errors.New("invalid")
+)
+
+// RefusedError is a no with a reason for the client.
+type RefusedError struct{ Reason string }
+
+func (r RefusedError) Error() string { return r.Reason }
+
+// Options tune a Broker. The zero value is what production uses.
+type Options struct {
+	// TokenLife is how long a token works. Zero takes an hour.
+	TokenLife time.Duration
+	// Now returns the current time; nil takes time.Now. Tests set it.
+	Now func() time.Time
+}
+
+// Broker is git-broker's state.
+type Broker struct {
+	log  *slog.Logger
+	opt  Options
+	db   *sql.DB // one connection, so that writes follow one another
+	read *sql.DB
+
+	mu      sync.Mutex
+	changed chan struct{} // closed and replaced after every write
+}
+
+// Open opens or creates the database at path.
+func Open(ctx context.Context, log *slog.Logger, path string, opt Options) (*Broker, error) {
+	if opt.TokenLife <= 0 {
+		opt.TokenLife = time.Hour
+	}
+
+	if opt.Now == nil {
+		opt.Now = time.Now
+	}
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("database: %w", err)
+	}
+
+	// SQLite gives its other files the permissions of this one.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("database: %w", err)
+	}
+
+	_ = f.Close()
+
+	// synchronous(full): what the log says happened survives a power cut.
+	dsn := "file:" + path + "?_pragma=journal_mode(wal)&_pragma=synchronous(full)&_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)"
+
+	db, err := sql.Open("sqlite", dsn+"&_txlock=immediate")
+	if err != nil {
+		return nil, fmt.Errorf("database: %w", err)
+	}
+
+	db.SetMaxOpenConns(1)
+
+	b := &Broker{log: log, opt: opt, db: db, changed: make(chan struct{})}
+	if err = b.migrate(ctx); err != nil {
+		_ = db.Close()
+
+		return nil, err
+	}
+
+	if b.read, err = sql.Open("sqlite", dsn+"&_pragma=query_only(on)"); err != nil {
+		_ = db.Close()
+
+		return nil, fmt.Errorf("database: %w", err)
+	}
+
+	return b, nil
+}
+
+func (b *Broker) migrate(ctx context.Context) error {
+	return b.write(ctx, func(ctx context.Context, t *tx) error {
+		var version int
+		if err := t.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+			return err
+		}
+
+		switch version {
+		case schemaVersion:
+			return nil
+		case 0:
+			_, err := t.ExecContext(ctx, schema+"\nPRAGMA user_version = "+strconv.Itoa(schemaVersion)+";")
+
+			return err
+		}
+
+		return fmt.Errorf("database has version %d, this build knows %d", version, schemaVersion)
+	})
+}
+
+// Close closes the database.
+func (b *Broker) Close() error {
+	return errors.Join(b.read.Close(), b.db.Close())
+}
+
+// querier is what a transaction and the read pool share.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+type tx struct {
+	*sql.Tx
+	now time.Time
+}
+
+// write runs fn in a transaction and then wakes everyone who waits on a
+// change. It finishes even if the client hangs up, so fn uses the context it
+// is given.
+func (b *Broker) write(ctx context.Context, fn func(ctx context.Context, t *tx) error) error {
+	ctx = context.WithoutCancel(ctx)
+
+	dbtx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+
+	if err = fn(ctx, &tx{Tx: dbtx, now: b.opt.Now()}); err != nil {
+		_ = dbtx.Rollback()
+
+		return err
+	}
+
+	if err = dbtx.Commit(); err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	close(b.changed)
+	b.changed = make(chan struct{})
+
+	return nil
+}
+
+// Changed returns a channel that is closed at the next change.
+func (b *Broker) Changed() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.changed
+}
+
+// newSecret returns a secret and the hash that is kept of it.
+func newSecret(prefix string) (secret, hash string) {
+	secret = prefix + strings.ToLower(rand.Text())
+
+	return secret, hashed(secret)
+}
+
+func hashed(secret string) string {
+	h := sha256.Sum256([]byte(secret))
+
+	return hex.EncodeToString(h[:])
+}
+
+func millis(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+
+	return t.UnixMilli()
+}
+
+func fromMillis(ms int64) time.Time {
+	if ms == 0 {
+		return time.Time{}
+	}
+
+	return time.UnixMilli(ms).UTC()
+}
+
+func toJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // only for this package's own plain types
+	}
+
+	return string(b)
+}
+
+// IDs carry a letter that says what they name.
+const (
+	tokenID    = "t-"
+	limitID    = "l-"
+	approvalID = "a-"
+)
+
+func showID(prefix string, id int64) string { return prefix + strconv.FormatInt(id, 10) }
+
+func parseID(prefix, s string) (int64, error) {
+	digits, ok := strings.CutPrefix(s, prefix)
+
+	id, err := strconv.ParseInt(digits, 10, 64)
+	// t-01 would find t-1, and then be kept as a name that nothing has.
+	if !ok || err != nil || showID(prefix, id) != s {
+		return 0, fmt.Errorf("%s: %w", s, ErrNotFound)
+	}
+
+	return id, nil
+}
+
+var plainName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+func checkName(name string) error {
+	if !plainName.MatchString(name) {
+		return fmt.Errorf("%w: a name is lower-case letters, digits and hyphens", ErrInvalid)
+	}
+
+	return nil
+}
+
+func notFound(err error, what string) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%s: %w", what, ErrNotFound)
+	}
+
+	return err
+}
+
+// Client is a service account's session, as its token shows it.
+type Client struct {
+	Account string
+	Session string
+	Token   string
+	Machine string
+}
+
+// strictJSON reads what this package stored. It fails on a field it does not
+// know: a newer version may have narrowed access with it.
+func strictJSON(text string, into any) error {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.DisallowUnknownFields()
+
+	return dec.Decode(into)
+}
+
+// load reads everything a decision about the client depends on. For a request
+// that is running, that includes what has run out or been spent since it was
+// admitted, at now.
+func load(ctx context.Context, q querier, c Client, now time.Time, running *Ticket) (policy.Request, error) {
+	r := policy.Request{Now: now, Account: c.Account, Session: c.Session, Token: c.Token}
+
+	id, err := parseID(tokenID, c.Token)
+	if err != nil {
+		return r, ErrUnauthenticated
+	}
+
+	var (
+		until         int64
+		state, grants string
+	)
+
+	err = q.QueryRowContext(ctx, `SELECT s.until, s.state, a.grants FROM tokens t
+		JOIN sessions s ON s.id = t.session JOIN accounts a ON a.name = s.account
+		WHERE t.id = ? AND t.revoked = 0 AND t.until > ? AND s.state != 'revoked'`, id, now.UnixMilli()).Scan(&until, &state, &grants)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrUnauthenticated
+	}
+
+	if err != nil {
+		return r, err
+	}
+
+	// Once it was seen to run out it stays so, even if the clock is set back.
+	if state == "open" || running != nil {
+		r.SessionUntil = fromMillis(until)
+	}
+
+	if err = strictJSON(grants, &r.Grants); err != nil {
+		return r, err
+	}
+
+	limits, err := limitsOn(ctx, q, c)
+	if err != nil {
+		return r, err
+	}
+
+	for _, l := range limits {
+		r.Limits = append(r.Limits, l.policy())
+	}
+
+	r.Approvals, err = liveApprovals(ctx, q, c, now, running)
+
+	return r, err
+}
