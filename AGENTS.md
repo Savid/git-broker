@@ -25,8 +25,7 @@ make demo           # git-broker, a fake GitHub and an agent's container in Dock
 - Toolchain pins, each bumped in every place it appears: Go in `go.mod`'s
   `toolchain` line, `.tool-versions` and both Dockerfiles; golangci-lint in
   `.tool-versions` and CI. Images are pinned by tag and digest, actions by
-  commit.
-  A test compares the Go pins.
+  commit. A test compares the Go pins.
 - `go.mod`'s `go` line is not a pin but the oldest Go that may build this, for
   distributions that are a patch release behind and fetch no other. Raise it
   when the code or a dependency needs it, or when a later release fixes
