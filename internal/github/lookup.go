@@ -307,6 +307,10 @@ func (c *Client) path(repo string) string { return "/repos/" + strings.TrimPrefi
 var errNotFound = errors.New("asking GitHub: not found")
 
 func (c *Client) call(ctx context.Context, method, path, token string, body []byte, into any) error {
+	if c.API == nil {
+		return errors.New(c.Server + " has no API to ask")
+	}
+
 	req, err := http.NewRequestWithContext(ctx, method, c.API.String()+path, bytes.NewReader(body))
 	if err != nil {
 		return err
