@@ -97,7 +97,7 @@ func (x *exchange) details() broker.Details {
 func (x *exchange) pushDetails(ctx context.Context, d *broker.Details) error {
 	repo := x.call.Needs[0].Repo
 
-	token, err := x.GitHub.Token(x.call.Needs)
+	token, err := x.server.Token(x.call.Needs)
 	if err != nil {
 		return err
 	}
@@ -116,19 +116,19 @@ func (x *exchange) pushDetails(ctx context.Context, d *broker.Details) error {
 		return err
 	}
 
-	address := strings.TrimSuffix(x.GitHub.Web.String(), "/") + "/" + strings.TrimPrefix(repo, x.GitHub.Server+"/")
+	address := strings.TrimSuffix(x.server.GitAddress().String(), "/") + "/" + strings.TrimPrefix(repo, x.server.Name()+"/")
 	d.Changes, d.Diff, d.Note, err = x.Changes.Read(ctx, repo, address, token, updates, kept.File)
 
 	return errors.Join(err, kept.rewind())
 }
 
 func (x *exchange) mergeDetails(ctx context.Context, d *broker.Details) error {
-	token, err := x.GitHub.Token(x.call.Needs)
+	token, err := x.server.Token(x.call.Needs)
 	if err != nil {
 		return err
 	}
 
-	files, missing, err := x.GitHub.MergeFiles(ctx, *x.call.Merge, token)
+	files, missing, err := x.API.MergeFiles(ctx, *x.call.Merge, token)
 	if err != nil {
 		return err
 	}

@@ -39,6 +39,9 @@ var version = "dev"
 
 const defaultData = "/var/lib/git-broker"
 
+// githubName is what grants call GitHub.
+const githubName = "github.com"
+
 func main() {
 	// Everything this writes is for its own user only.
 	syscall.Umask(0o077)
@@ -198,7 +201,7 @@ func serve(ctx context.Context, log *slog.Logger, o options) error {
 		return err
 	}
 
-	signer := signing.Signer{Dir: filepath.Join(o.data, "keys"), Email: o.signEmail}
+	signer := signing.Signer{Dir: filepath.Join(o.data, "keys"), Emails: map[string]string{githubName: o.signEmail}}
 
 	names := machine.ByAddress()
 	if o.tailscale != "" {
@@ -227,7 +230,7 @@ func serve(ctx context.Context, log *slog.Logger, o options) error {
 	manageHTTP.OnShutdown(manage.Stop)
 
 	gatewayHTTP := httpd.New(log, "gateway", gateway.New(log, gateway.Config{
-		Broker: b, GitHub: gh, Signer: signer, Machine: names, URL: o.url, Hold: o.hold, Temp: temp,
+		Broker: b, Servers: []gateway.Server{gh}, API: gh, Signer: signer, Machine: names, URL: o.url, Hold: o.hold, Temp: temp,
 		Changes: copies,
 	}), cert)
 
@@ -277,7 +280,7 @@ func both(ctx context.Context, b *broker.Broker, servers ...listening) error {
 }
 
 func gitHub(o options) (*github.Client, error) {
-	cfg := github.Config{Server: "github.com", Tokens: filepath.Join(o.data, "tokens", "github.com")}
+	cfg := github.Config{Server: githubName, Tokens: filepath.Join(o.data, "tokens", githubName)}
 	from := [3]string{"https://github.com", "https://api.github.com", "https://uploads.github.com"}
 
 	if o.fakeGitHub != "" {

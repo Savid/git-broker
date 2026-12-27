@@ -138,6 +138,21 @@ func New(cfg Config) *Client {
 	}}
 }
 
+// Name is how grants and git addresses name the server.
+func (c *Client) Name() string { return c.Server }
+
+// GitAddress is where git is served.
+func (c *Client) GitAddress() *url.URL { return c.Web }
+
+// APIAddress is where the REST and GraphQL APIs are.
+func (c *Client) APIAddress() *url.URL { return c.API }
+
+// UploadsAddress is where files of a release go.
+func (c *Client) UploadsAddress() *url.URL { return c.Uploads }
+
+// RoundTrip carries a request that is passed on.
+func (c *Client) RoundTrip(r *http.Request) (*http.Response, error) { return c.Transport.RoundTrip(r) }
+
 var plainName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
 // repo returns the name grants use for owner/name.
@@ -179,7 +194,12 @@ func (c *Client) Token(needs []policy.Need) (string, error) {
 			continue
 		}
 
-		owner := strings.Split(n.Repo, "/")[1]
+		path, here := strings.CutPrefix(n.Repo, c.Server+"/")
+		if !here {
+			return "", refuse("that repo is on another server")
+		}
+
+		owner, _, _ := strings.Cut(path, "/")
 
 		t, err := c.read(owner)
 		if errors.Is(err, fs.ErrNotExist) {

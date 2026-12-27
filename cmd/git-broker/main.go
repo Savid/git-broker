@@ -25,14 +25,16 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
-// server is the only one git-broker serves so far.
-const server = "github.com"
+// github is the server that gh talks to, and the one meant by a repo without
+// a server.
+const github = "github.com"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -87,6 +89,18 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 type client struct {
 	URL       string `json:"url"`
 	LoginFile string `json:"loginFile"`
+	// Servers are the git servers that setup found behind git-broker. It is
+	// left out for GitHub alone.
+	Servers []string `json:"servers,omitempty"`
+}
+
+// servers returns the git servers that go through git-broker.
+func (c client) servers() []string {
+	if len(c.Servers) == 0 {
+		return []string{github}
+	}
+
+	return c.Servers
 }
 
 func configFile() (string, error) {
@@ -298,7 +312,7 @@ func (c client) ask(ctx context.Context, args []string, stdout io.Writer) error 
 
 	repo := args[0]
 	if strings.Count(repo, "/") == 1 {
-		repo = server + "/" + repo
+		repo = github + "/" + repo
 	}
 
 	var needs []map[string]string
@@ -366,8 +380,12 @@ func (c client) exec(ctx context.Context, args []string) error {
 
 	login := base64.StdEncoding.EncodeToString([]byte("git-broker:" + t.Token))
 
-	env := append(os.Environ(), "GH_TOKEN="+t.Token,
-		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.http://"+server+"/.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+login)
+	servers := c.servers()
+
+	env := append(os.Environ(), "GH_TOKEN="+t.Token, "GIT_CONFIG_COUNT="+strconv.Itoa(len(servers)))
+	for i, s := range servers {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=http.http://%s/.extraHeader", i, s), fmt.Sprintf("GIT_CONFIG_VALUE_%d=Authorization: Basic %s", i, login))
+	}
 
 	return syscall.Exec(path, args, env) //nolint:gosec // running what it is given is its job
 }
@@ -407,12 +425,17 @@ func setup(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 
 	var me struct {
-		Account      string `json:"account"`
-		SigningKey   string `json:"signingKey"`
-		SigningEmail string `json:"signingEmail"`
+		Account      string   `json:"account"`
+		SigningKey   string   `json:"signingKey"`
+		SigningEmail string   `json:"signingEmail"`
+		Servers      []string `json:"servers"`
 	}
 	if err = json.Unmarshal(answer, &me); err != nil {
 		return err
+	}
+
+	if !slices.Equal(me.Servers, []string{github}) {
+		c.Servers = me.Servers
 	}
 
 	path, err := configFile()
@@ -424,18 +447,22 @@ func setup(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 
-	plain := "http://" + server + "/"
+	var settings [][]string
 
-	settings := [][]string{
-		// Git sends plain requests for github.com to git-broker as its proxy,
-		// and encrypts them on the way there.
-		{"--replace-all", "url." + plain + ".insteadOf", "https://" + server + "/"},
-		{"--add", "url." + plain + ".insteadOf", "git@" + server + ":"},
-		{"--add", "url." + plain + ".insteadOf", "ssh://git@" + server + "/"},
-		{"http." + plain + ".proxy", c.URL},
-		// An empty helper first drops the ones set elsewhere.
-		{"--replace-all", "credential." + strings.TrimSuffix(plain, "/") + ".helper", ""},
-		{"--add", "credential." + strings.TrimSuffix(plain, "/") + ".helper", "!git-broker credential"},
+	for _, server := range c.servers() {
+		plain := "http://" + server + "/"
+
+		settings = append(settings, [][]string{
+			// Git sends plain requests for the server to git-broker as its
+			// proxy, and encrypts them on the way there.
+			{"--replace-all", "url." + plain + ".insteadOf", "https://" + server + "/"},
+			{"--add", "url." + plain + ".insteadOf", "git@" + server + ":"},
+			{"--add", "url." + plain + ".insteadOf", "ssh://git@" + server + "/"},
+			{"http." + plain + ".proxy", c.URL},
+			// An empty helper first drops the ones set elsewhere.
+			{"--replace-all", "credential." + strings.TrimSuffix(plain, "/") + ".helper", ""},
+			{"--add", "credential." + strings.TrimSuffix(plain, "/") + ".helper", "!git-broker credential"},
+		}...)
 	}
 
 	if me.SigningEmail != "" && me.SigningKey != "" {
@@ -482,7 +509,7 @@ func setupGH(ctx context.Context, host string, stdout io.Writer) (string, error)
 		return "", err
 	}
 
-	if err := pass(ctx, "gh", "config", "set", "api_host", host, "--host", server); err != nil {
+	if err := pass(ctx, "gh", "config", "set", "api_host", host, "--host", github); err != nil {
 		return "", fmt.Errorf("gh config: %w", err)
 	}
 

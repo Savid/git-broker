@@ -51,6 +51,13 @@ func TestTokens(t *testing.T) {
 		}
 	}
 
+	// Another server can have an owner of the same name.
+	for _, repo := range []string{"git.example.com/savid/a", "github.com.example/savid/a", "savid/a"} {
+		if got, err := c.Token(need("github.com/savid/a", repo)); err == nil {
+			t.Errorf("Token for %s = %q", repo, got)
+		}
+	}
+
 	if got, err := c.Token(need("")); got != "rest" || err != nil {
 		t.Errorf("without an owner = %q, %v, want the default", got, err)
 	}
