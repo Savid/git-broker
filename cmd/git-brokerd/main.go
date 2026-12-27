@@ -175,7 +175,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 func database(data string) string { return filepath.Join(data, "git-broker.db") }
 
 func serve(ctx context.Context, log *slog.Logger, o options) error {
-	if err := changes.CheckTools(); err != nil {
+	if err := changes.CheckTools(ctx); err != nil {
 		return err
 	}
 
