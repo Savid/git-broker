@@ -84,13 +84,15 @@ type Handler interface {
 	ListLimits(ctx context.Context) (*ListLimitsOK, error)
 	// ListSessions implements listSessions operation.
 	//
-	// Needs the `manage` right.
+	// Needs the `manage` right. An account for several machines has a session for each, which leaves the
+	// list 30 days after it ended.
 	//
 	// GET /api/v1/sessions
 	ListSessions(ctx context.Context) (*ListSessionsOK, error)
 	// ReplaceAccountLogin implements replaceAccountLogin operation.
 	//
-	// Needs the `manage` right. The old login and every token it fetched stop working.
+	// Needs the `manage` right. The old login and every token it fetched stop working, and the machines
+	// that used it no longer count.
 	//
 	// POST /api/v1/accounts/{name}/login
 	ReplaceAccountLogin(ctx context.Context, params ReplaceAccountLoginParams) (*ReplaceAccountLoginOK, error)
@@ -147,7 +149,9 @@ type Handler interface {
 	//
 	// Needs the `manage` right. It applies to the next request, and cuts off running ones that it no
 	// longer allows. Approvals already given stay until they end or are revoked. A shorter session length
-	// also cuts the open session to at most that long from now.
+	// also cuts the open sessions to at most that long from now. Fewer `machines`, or a change between one
+	// and several, ends the account's sessions with their approvals, and its machines start again. Between
+	// one and several it is refused while a session of the account has a limit.
 	//
 	// PUT /api/v1/accounts/{name}
 	UpdateAccount(ctx context.Context, req *AccountSettings, params UpdateAccountParams) (*Account, error)

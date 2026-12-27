@@ -20,8 +20,10 @@ func (s *ProblemStatusCode) Error() string {
 type Account struct {
 	Name string `json:"name"`
 	// How long a session lasts before it has to be extended. At most 720h, which is 30 days.
-	Session string  `json:"session"`
-	Grants  []Grant `json:"grants"`
+	Session string `json:"session"`
+	// How many machines can use it at once.
+	Machines int     `json:"machines"`
+	Grants   []Grant `json:"grants"`
 	// The public SSH key this account's commits are signed with. Empty if its file is missing. Then delete
 	// the account and create it again.
 	SigningKey string    `json:"signingKey"`
@@ -36,6 +38,11 @@ func (s *Account) GetName() string {
 // GetSession returns the value of Session.
 func (s *Account) GetSession() string {
 	return s.Session
+}
+
+// GetMachines returns the value of Machines.
+func (s *Account) GetMachines() int {
+	return s.Machines
 }
 
 // GetGrants returns the value of Grants.
@@ -63,6 +70,11 @@ func (s *Account) SetSession(val string) {
 	s.Session = val
 }
 
+// SetMachines sets the value of Machines.
+func (s *Account) SetMachines(val int) {
+	s.Machines = val
+}
+
 // SetGrants sets the value of Grants.
 func (s *Account) SetGrants(val []Grant) {
 	s.Grants = val
@@ -80,13 +92,19 @@ func (s *Account) SetCreatedAt(val time.Time) {
 
 // Ref: #/components/schemas/AccountSettings
 type AccountSettings struct {
-	Session Duration `json:"session"`
-	Grants  []Grant  `json:"grants"`
+	Session  Duration    `json:"session"`
+	Machines OptMachines `json:"machines"`
+	Grants   []Grant     `json:"grants"`
 }
 
 // GetSession returns the value of Session.
 func (s *AccountSettings) GetSession() Duration {
 	return s.Session
+}
+
+// GetMachines returns the value of Machines.
+func (s *AccountSettings) GetMachines() OptMachines {
+	return s.Machines
 }
 
 // GetGrants returns the value of Grants.
@@ -97,6 +115,11 @@ func (s *AccountSettings) GetGrants() []Grant {
 // SetSession sets the value of Session.
 func (s *AccountSettings) SetSession(val Duration) {
 	s.Session = val
+}
+
+// SetMachines sets the value of Machines.
+func (s *AccountSettings) SetMachines(val OptMachines) {
+	s.Machines = val
 }
 
 // SetGrants sets the value of Grants.
@@ -908,7 +931,8 @@ func (s *Event) SetUntil(val OptDateTime) {
 //   - `session.opened`, `session.extended`, `session.expired`, `session.revoked`.
 //   - `token.issued`, `token.revoked`.
 //   - `token.moved`: a session moved to another machine, and its old tokens died.
-//   - `token.refused`: a token was used from another machine than its own. It may have been copied.
+//   - `token.refused`: a token was used from another machine than its own, and may have been copied. Or
+//     the account is in use on as many machines as it may be, and another one was turned away.
 //   - `account.created`, `account.changed`, `account.deleted`.
 //   - `login.created`, `login.deleted`: a management login. `by` is its name.
 //   - `login.refused`: a management login was used from another machine than its own.
@@ -1454,6 +1478,8 @@ func (s *Login) SetRoles(val []string) {
 	s.Roles = val
 }
 
+type Machines int
+
 // One thing a request would do, read from the request itself.
 // Ref: #/components/schemas/Need
 type Need struct {
@@ -1614,9 +1640,10 @@ func (s *NeedAction) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/NewAccount
 type NewAccount struct {
 	// Lower-case letters, digits and hyphens.
-	Name    string   `json:"name"`
-	Session Duration `json:"session"`
-	Grants  []Grant  `json:"grants"`
+	Name     string      `json:"name"`
+	Session  Duration    `json:"session"`
+	Machines OptMachines `json:"machines"`
+	Grants   []Grant     `json:"grants"`
 }
 
 // GetName returns the value of Name.
@@ -1627,6 +1654,11 @@ func (s *NewAccount) GetName() string {
 // GetSession returns the value of Session.
 func (s *NewAccount) GetSession() Duration {
 	return s.Session
+}
+
+// GetMachines returns the value of Machines.
+func (s *NewAccount) GetMachines() OptMachines {
+	return s.Machines
 }
 
 // GetGrants returns the value of Grants.
@@ -1642,6 +1674,11 @@ func (s *NewAccount) SetName(val string) {
 // SetSession sets the value of Session.
 func (s *NewAccount) SetSession(val Duration) {
 	s.Session = val
+}
+
+// SetMachines sets the value of Machines.
+func (s *NewAccount) SetMachines(val OptMachines) {
+	s.Machines = val
 }
 
 // SetGrants sets the value of Grants.
@@ -2035,6 +2072,52 @@ func (o OptInt64) Or(d int64) int64 {
 	return d
 }
 
+// NewOptMachines returns new OptMachines with value set to v.
+func NewOptMachines(v Machines) OptMachines {
+	return OptMachines{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMachines is optional Machines.
+type OptMachines struct {
+	Value Machines
+	Set   bool
+}
+
+// IsSet returns true if OptMachines was set.
+func (o OptMachines) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMachines) Reset() {
+	var v Machines
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMachines) SetTo(v Machines) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMachines) Get() (v Machines, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMachines) Or(d Machines) Machines {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptReason returns new OptReason with value set to v.
 func NewOptReason(v Reason) OptReason {
 	return OptReason{
@@ -2384,6 +2467,7 @@ func (s *Scope) SetBranches(val []string) {
 
 // Ref: #/components/schemas/Session
 type Session struct {
+	// The account's name, or `ACCOUNT@MACHINE` if the account is for several machines.
 	ID       string              `json:"id"`
 	Account  string              `json:"account"`
 	State    SessionState        `json:"state"`

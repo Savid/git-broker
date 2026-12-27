@@ -176,6 +176,31 @@ fetched, and anything you approved, works only on the machine that asked. If the
 login is used on another machine, the first one's tokens stop, and the log says
 `token.moved`.
 
+## Several machines with one login
+
+For sandboxes that come and go, one account can work on several machines at once.
+Set `"machines": 10` next to its `session`. Without it an account has one, as
+above.
+
+- **Each machine has its own session**, called `ACCOUNT@MACHINE`. It runs out, is
+  extended, limited and revoked by itself, and what you approve for one machine
+  does not count on another. Limits on the account, and revoking it, still cover
+  all of them.
+- **One machine too many is refused**, and the log says `token.refused`. The
+  others keep their places. A machine loses its place an hour after its last
+  token ended, so up to two hours after it was last used. Allow for the sandboxes
+  that ended in that time.
+- **A revoked machine stays out** until you lift the limit on its session, and
+  its place is free. A sandbox that comes back under another address, or as
+  another Tailscale device, is another machine: to shut out whoever has the
+  login, replace the login or revoke the account.
+- **A copied login is harder to notice.** It takes a free place and stops nobody,
+  so there is no `token.moved`, only a `session.opened` from a machine you don't
+  know. Every new machine also starts a full session without asking. Set
+  `machines` no higher than you need, and give such an account few grants.
+- Lowering the number, or going from one to several or back, ends the account's
+  sessions, and its machines start again.
+
 ## Keep the approving login away from agents
 
 **Whatever holds a login with the `approve` right can approve anything, and one
@@ -263,7 +288,8 @@ for. To allow every branch but `main`, use `["*", "!main"]`.
   The list is `botMention` in `internal/github/github.go`; check which bots a
   repo uses before you grant `pr` on it.
 - Containers that share an address look like one machine. A token copied from one
-  to the other works.
+  to the other works, and with one login they share a session and what you
+  approved for it, whatever `machines` says.
 - A signature is not tied to a repo, because a commit does not name one.
 - Commits in a repo's forks can be read through the repo, private forks
   included, by anyone who knows their ID. That is how GitHub stores forks.
@@ -271,7 +297,8 @@ for. To allow every branch but `main`, use `["*", "!main"]`.
   waiting push would change. The first push to a large repo can come up before
   its copy is there. Then the approval says so. A new branch or tag is compared
   with the default branch.
-- One account can run 32 requests at a time and have 3 pushes waiting. How many
+- One account can run 32 requests at a time and have 3 pushes waiting, on all its
+  machines together. How many
   it makes over time is not limited, so it can use up GitHub's hourly allowance.
 - **The log is never shortened**, and each request adds about 1 KB. If an agent
   gets stuck in a loop and the disk fills up, git-broker refuses everything.

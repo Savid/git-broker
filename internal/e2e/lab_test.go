@@ -299,10 +299,16 @@ func grants() []dict {
 func (c *tool) account(name, session string, grants []dict) string {
 	c.t.Helper()
 
+	return c.accountWith(name, dict{"name": name, "session": session, "grants": grants})
+}
+
+func (c *tool) accountWith(name string, settings dict) string {
+	c.t.Helper()
+
 	var out struct {
 		Login string `json:"login"`
 	}
-	if code := c.call(http.MethodPost, "/accounts", dict{"name": name, "session": session, "grants": grants}, &out); code != http.StatusCreated {
+	if code := c.call(http.MethodPost, "/accounts", settings, &out); code != http.StatusCreated {
 		c.t.Fatalf("creating account %s = %d", name, code)
 	}
 

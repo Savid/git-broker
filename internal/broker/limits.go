@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/savid/git-broker/pkg/policy"
@@ -225,7 +226,7 @@ func (t *tx) limitEvent(ctx context.Context, kind EventType, l Limit) Event {
 		e.Account = l.On.ID
 	case policy.OnSession:
 		e.Session = l.On.ID
-		_ = t.QueryRowContext(ctx, "SELECT account FROM sessions WHERE id = ?", l.On.ID).Scan(&e.Account)
+		e.Account, _, _ = strings.Cut(l.On.ID, "@") // the limit can outlive the session
 	case policy.OnToken:
 		e.Token = l.On.ID
 		if id, err := parseID(tokenID, l.On.ID); err == nil {

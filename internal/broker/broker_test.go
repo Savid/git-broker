@@ -37,7 +37,7 @@ func open(t *testing.T, path string, c *clock) *broker.Broker {
 }
 
 func account() broker.Account {
-	return broker.Account{Name: "agent", Session: 12 * time.Hour, Grants: []policy.Grant{
+	return broker.Account{Name: "agent", Session: 12 * time.Hour, Machines: 1, Grants: []policy.Grant{
 		{Repos: []string{repo}, Can: []policy.Action{policy.Read}},
 		{Repos: []string{repo}, Can: []policy.Action{policy.Push}, Branches: []string{"main"}, Ask: true},
 	}}
@@ -358,7 +358,7 @@ func TestReopening(t *testing.T) {
 		t.Errorf("read a grant it does not understand: %+v", a)
 	}
 
-	if _, err = raw.ExecContext(t.Context(), "PRAGMA user_version = 2"); err != nil {
+	if _, err = raw.ExecContext(t.Context(), "PRAGMA user_version = 3"); err != nil {
 		t.Fatal(err)
 	}
 

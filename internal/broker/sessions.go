@@ -13,7 +13,9 @@ import (
 // Session is one client's time with git-broker. Access belongs to it, so an
 // approval reaches a job that is already running.
 //
-// A login file opens one session, named after its account.
+// An account has one session, with its name, which moves with the login. An
+// account for several machines has one for each, named ACCOUNT@MACHINE, so that
+// a machine that comes back finds what was decided about it.
 type Session struct {
 	ID       string    `json:"id"`
 	Account  string    `json:"account"`
@@ -68,6 +70,16 @@ func (b *Broker) Sessions(ctx context.Context) ([]Session, error) {
 	return list, rows.Err()
 }
 
+// sessionName returns the session a machine gets. No account has an @ in its
+// name.
+func sessionName(a Account, machine string) string {
+	if a.Machines == 1 {
+		return a.Name
+	}
+
+	return a.Name + "@" + machine
+}
+
 // maxTokens is how many working tokens one session can have.
 const maxTokens = 100
 
@@ -95,35 +107,30 @@ func (b *Broker) IssueToken(ctx context.Context, login, machine string, only pol
 
 	secret, hash := newSecret("gbt_")
 
-	var token Token
+	var (
+		token Token
+		full  error
+	)
 
 	err := b.write(ctx, func(ctx context.Context, t *tx) error {
-		var name string
-
-		err := t.QueryRowContext(ctx, "SELECT name FROM accounts WHERE hash = ?", hashed(login)).Scan(&name)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrUnauthenticated
-		}
-
+		a, err := t.accountOf(ctx, login)
 		if err != nil {
 			return err
 		}
 
-		a, err := readAccount(ctx, t, name)
-		if err != nil {
-			return err
-		}
-
-		c := Client{Account: name, Session: name, Machine: machine}
-		if err = t.openSession(ctx, a, c); err != nil {
-			return err
-		}
-
-		if err = t.leaveOtherMachines(ctx, c); err != nil {
+		c := Client{Account: a.Name, Session: sessionName(a, machine), Machine: machine}
+		if full, err = t.arrive(ctx, a, c); full != nil || err != nil {
 			return err
 		}
 
 		if token, err = t.addToken(ctx, c, hash, t.now.Add(life)); err != nil {
+			return err
+		}
+
+		// For as long again as a token can last, so that a machine at work does
+		// not lose its place between two tokens.
+		if _, err = t.ExecContext(ctx, "UPDATE sessions SET held_until = max(held_until, ?) WHERE id = ?",
+			token.Until.Add(b.opt.TokenLife).UnixMilli(), c.Session); err != nil {
 			return err
 		}
 
@@ -132,13 +139,72 @@ func (b *Broker) IssueToken(ctx context.Context, login, machine string, only pol
 		}
 
 		_, err = t.setLimit(ctx, Limit{
-			On: policy.Target{Kind: policy.OnToken, ID: token.ID}, Only: only, By: "account " + name, Why: "asked for with the token", Until: token.Until,
+			On: policy.Target{Kind: policy.OnToken, ID: token.ID}, Only: only, By: "account " + a.Name, Why: "asked for with the token", Until: token.Until,
 		})
 
 		return err
 	})
 
-	return secret, token, err
+	if err = errors.Join(err, full); err != nil {
+		return "", Token{}, err
+	}
+
+	return secret, token, nil
+}
+
+func (t *tx) accountOf(ctx context.Context, login string) (Account, error) {
+	var name string
+
+	err := t.QueryRowContext(ctx, "SELECT name FROM accounts WHERE hash = ?", hashed(login)).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Account{}, ErrUnauthenticated
+	}
+
+	if err != nil {
+		return Account{}, err
+	}
+
+	return readAccount(ctx, t, name)
+}
+
+// arrive lets a machine into its session. If the account is full it says so,
+// and has logged it, so the transaction has to go through.
+func (t *tx) arrive(ctx context.Context, a Account, c Client) (full, err error) {
+	if err = t.mayOpen(ctx, c); err != nil {
+		return nil, err
+	}
+
+	if a.Machines > 1 {
+		if full, err = t.findPlace(ctx, a, c); full != nil || err != nil {
+			return full, err
+		}
+	}
+
+	if err = t.openSession(ctx, a, c); err != nil || a.Machines > 1 {
+		return nil, err
+	}
+
+	return nil, t.leaveOtherMachines(ctx, c)
+}
+
+// findPlace refuses a machine if the account has as many as it may. The others
+// keep their places: pushing one out would let a copied login do so too.
+func (t *tx) findPlace(ctx context.Context, a Account, c Client) (full, err error) {
+	var (
+		held   bool
+		others int
+	)
+
+	if err = t.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND held_until > ?3),
+		(SELECT count(*) FROM sessions WHERE account = ?2 AND id != ?1 AND held_until > ?3)`,
+		c.Session, c.Account, t.now.UnixMilli()).Scan(&held, &others); err != nil || held || others < a.Machines {
+		return nil, err
+	}
+
+	reason := fmt.Sprintf("account %s is in use on %d machines, which is all it may have; a machine that stops using it makes room within two hours", a.Name, others)
+	_, err = t.event(ctx, Event{Type: TokenRefused, Reason: reason}.of(c))
+
+	return RefusedError{reason}, err
 }
 
 func (t *tx) addToken(ctx context.Context, c Client, hash string, until time.Time) (Token, error) {
@@ -167,10 +233,8 @@ func (t *tx) addToken(ctx context.Context, c Client, hash string, until time.Tim
 	return Token{ID: c.Token, Machine: c.Machine, Until: fromMillis(until.UnixMilli())}, err
 }
 
-// openSession opens the client's session if it has none, or if it was revoked
-// and whoever stopped it has lifted that since. One that ran out stays shut:
-// its next request asks to extend it.
-func (t *tx) openSession(ctx context.Context, a Account, c Client) error {
+// mayOpen refuses a client that a limit stops.
+func (t *tx) mayOpen(ctx context.Context, c Client) error {
 	limits, err := limitsOn(ctx, t, c)
 	if err != nil {
 		return err
@@ -185,9 +249,16 @@ func (t *tx) openSession(ctx context.Context, a Account, c Client) error {
 		return RefusedError{reason}
 	}
 
+	return nil
+}
+
+// openSession opens the client's session if it has none, or if it was revoked
+// and whoever stopped it has lifted that since. One that ran out stays shut:
+// its next request asks to extend it.
+func (t *tx) openSession(ctx context.Context, a Account, c Client) error {
 	var state string
 
-	err = t.QueryRowContext(ctx, "SELECT state FROM sessions WHERE id = ?", c.Session).Scan(&state)
+	err := t.QueryRowContext(ctx, "SELECT state FROM sessions WHERE id = ?", c.Session).Scan(&state)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -353,7 +424,7 @@ func (t *tx) endSessions(ctx context.Context, by, which, arg, why string) error 
 
 	for _, c := range ending {
 		for _, change := range []string{
-			"UPDATE sessions SET state = 'revoked' WHERE id = ?",
+			"UPDATE sessions SET state = 'revoked', held_until = 0 WHERE id = ?",
 			"UPDATE tokens SET revoked = 1 WHERE session = ?",
 		} {
 			if _, err = t.ExecContext(ctx, change, c.Session); err != nil {

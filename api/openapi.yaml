@@ -232,12 +232,15 @@ paths:
     put:
       operationId: updateAccount
       tags: [accounts]
-      summary: Replace an account's grants and session length
+      summary: Replace an account's settings
       description: >-
         Needs the `manage` right. It applies to the next request, and cuts off
         running ones that it no longer allows. Approvals already given stay
         until they end or are revoked. A shorter session length also cuts the
-        open session to at most that long from now.
+        open sessions to at most that long from now. Fewer `machines`, or a
+        change between one and several, ends the account's sessions with their
+        approvals, and its machines start again. Between one and several it is
+        refused while a session of the account has a limit.
       requestBody:
         required: true
         content:
@@ -268,7 +271,9 @@ paths:
       operationId: replaceAccountLogin
       tags: [accounts]
       summary: Replace an account's login after a leak
-      description: Needs the `manage` right. The old login and every token it fetched stop working.
+      description: >-
+        Needs the `manage` right. The old login and every token it fetched stop
+        working, and the machines that used it no longer count.
       parameters:
         - $ref: '#/components/parameters/AccountName'
       responses:
@@ -313,7 +318,9 @@ paths:
       operationId: listSessions
       tags: [accounts]
       summary: List sessions with their working tokens
-      description: Needs the `manage` right.
+      description: >-
+        Needs the `manage` right. An account for several machines has a session
+        for each, which leaves the list 30 days after it ended.
       responses:
         '200':
           description: The sessions.
@@ -522,7 +529,7 @@ components:
       required: true
       schema:
         type: string
-        maxLength: 100
+        maxLength: 200
     AccountName:
       name: name
       in: path
@@ -585,6 +592,17 @@ components:
       minLength: 2
       maxLength: 20
       examples: [12h]
+    Machines:
+      type: integer
+      minimum: 1
+      maximum: 100
+      default: 1
+      description: >-
+        How many machines can use the account at once. With 1, it moves to
+        whichever machine used the login last, and the one before stops. With
+        more, each machine has a session of its own, and one too many is
+        refused until another makes room. A machine keeps its place until an
+        hour after its last token ended.
     Action:
       type: string
       description: >-
@@ -656,6 +674,8 @@ components:
       properties:
         session:
           $ref: '#/components/schemas/Duration'
+        machines:
+          $ref: '#/components/schemas/Machines'
         grants:
           type: array
           items:
@@ -671,19 +691,24 @@ components:
           maxLength: 63
         session:
           $ref: '#/components/schemas/Duration'
+        machines:
+          $ref: '#/components/schemas/Machines'
         grants:
           type: array
           items:
             $ref: '#/components/schemas/Grant'
     Account:
       type: object
-      required: [name, session, grants, signingKey, createdAt]
+      required: [name, session, machines, grants, signingKey, createdAt]
       properties:
         name:
           type: string
         session:
           type: string
           description: How long a session lasts before it has to be extended. At most 720h, which is 30 days.
+        machines:
+          type: integer
+          description: How many machines can use it at once.
         grants:
           type: array
           items:
@@ -711,6 +736,7 @@ components:
       properties:
         id:
           type: string
+          description: The account's name, or `ACCOUNT@MACHINE` if the account is for several machines.
         account:
           type: string
         state:
@@ -991,8 +1017,9 @@ components:
         - `token.moved`: a session moved to another machine, and its old tokens
         died.
 
-        - `token.refused`: a token was used from another machine than its own.
-        It may have been copied.
+        - `token.refused`: a token was used from another machine than its own,
+        and may have been copied. Or the account is in use on as many machines
+        as it may be, and another one was turned away.
 
         - `account.created`, `account.changed`, `account.deleted`.
 

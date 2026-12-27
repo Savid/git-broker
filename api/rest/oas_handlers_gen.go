@@ -1578,7 +1578,8 @@ func (s *Server) handleListLimitsRequest(args [0]string, argsEscaped bool, w htt
 
 // handleListSessionsRequest handles listSessions operation.
 //
-// Needs the `manage` right.
+// Needs the `manage` right. An account for several machines has a session for each, which leaves the
+// list 30 days after it ended.
 //
 // GET /api/v1/sessions
 func (s *Server) handleListSessionsRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
@@ -1708,7 +1709,8 @@ func (s *Server) handleListSessionsRequest(args [0]string, argsEscaped bool, w h
 
 // handleReplaceAccountLoginRequest handles replaceAccountLogin operation.
 //
-// Needs the `manage` right. The old login and every token it fetched stop working.
+// Needs the `manage` right. The old login and every token it fetched stop working, and the machines
+// that used it no longer count.
 //
 // POST /api/v1/accounts/{name}/login
 func (s *Server) handleReplaceAccountLoginRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
@@ -2789,7 +2791,9 @@ func (s *Server) handleStreamEventsRequest(args [0]string, argsEscaped bool, w h
 //
 // Needs the `manage` right. It applies to the next request, and cuts off running ones that it no
 // longer allows. Approvals already given stay until they end or are revoked. A shorter session length
-// also cuts the open session to at most that long from now.
+// also cuts the open sessions to at most that long from now. Fewer `machines`, or a change between one
+// and several, ends the account's sessions with their approvals, and its machines start again. Between
+// one and several it is refused while a session of the account has a limit.
 //
 // PUT /api/v1/accounts/{name}
 func (s *Server) handleUpdateAccountRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
@@ -2888,7 +2892,7 @@ func (s *Server) handleUpdateAccountRequest(args [1]string, argsEscaped bool, w 
 		mreq := middleware.Request{
 			Context:          ctx,
 			OperationName:    UpdateAccountOperation,
-			OperationSummary: "Replace an account's grants and session length",
+			OperationSummary: "Replace an account's settings",
 			OperationID:      "updateAccount",
 			Body:             request,
 			RawBody:          rawBody,

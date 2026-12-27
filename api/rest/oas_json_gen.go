@@ -31,6 +31,10 @@ func (s *Account) encodeFields(e *jx.Encoder) {
 		e.Str(s.Session)
 	}
 	{
+		e.FieldStart("machines")
+		e.Int(s.Machines)
+	}
+	{
 		e.FieldStart("grants")
 		e.ArrStart()
 		for _, elem := range s.Grants {
@@ -48,12 +52,13 @@ func (s *Account) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfAccount = [5]string{
+var jsonFieldsNameOfAccount = [6]string{
 	0: "name",
 	1: "session",
-	2: "grants",
-	3: "signingKey",
-	4: "createdAt",
+	2: "machines",
+	3: "grants",
+	4: "signingKey",
+	5: "createdAt",
 }
 
 // Decode decodes Account from json.
@@ -89,8 +94,20 @@ func (s *Account) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"session\"")
 			}
-		case "grants":
+		case "machines":
 			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Int()
+				s.Machines = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"machines\"")
+			}
+		case "grants":
+			requiredBitSet[0] |= 1 << 3
 			if err := func() error {
 				s.Grants = make([]Grant, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -108,7 +125,7 @@ func (s *Account) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"grants\"")
 			}
 		case "signingKey":
-			requiredBitSet[0] |= 1 << 3
+			requiredBitSet[0] |= 1 << 4
 			if err := func() error {
 				v, err := d.Str()
 				s.SigningKey = string(v)
@@ -120,7 +137,7 @@ func (s *Account) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"signingKey\"")
 			}
 		case "createdAt":
-			requiredBitSet[0] |= 1 << 4
+			requiredBitSet[0] |= 1 << 5
 			if err := func() error {
 				v, err := json.DecodeDateTime(d)
 				s.CreatedAt = v
@@ -141,7 +158,7 @@ func (s *Account) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00011111,
+		0b00111111,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -201,6 +218,12 @@ func (s *AccountSettings) encodeFields(e *jx.Encoder) {
 		s.Session.Encode(e)
 	}
 	{
+		if s.Machines.Set {
+			e.FieldStart("machines")
+			s.Machines.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("grants")
 		e.ArrStart()
 		for _, elem := range s.Grants {
@@ -210,9 +233,10 @@ func (s *AccountSettings) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfAccountSettings = [2]string{
+var jsonFieldsNameOfAccountSettings = [3]string{
 	0: "session",
-	1: "grants",
+	1: "machines",
+	2: "grants",
 }
 
 // Decode decodes AccountSettings from json.
@@ -221,6 +245,7 @@ func (s *AccountSettings) Decode(d *jx.Decoder) error {
 		return errors.New("invalid: unable to decode AccountSettings to nil")
 	}
 	var requiredBitSet [1]uint8
+	s.setDefaults()
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
@@ -234,8 +259,18 @@ func (s *AccountSettings) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"session\"")
 			}
+		case "machines":
+			if err := func() error {
+				s.Machines.Reset()
+				if err := s.Machines.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"machines\"")
+			}
 		case "grants":
-			requiredBitSet[0] |= 1 << 1
+			requiredBitSet[0] |= 1 << 2
 			if err := func() error {
 				s.Grants = make([]Grant, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -262,7 +297,7 @@ func (s *AccountSettings) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000011,
+		0b00000101,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -3100,6 +3135,46 @@ func (s *ListSessionsOK) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes Machines as json.
+func (s Machines) Encode(e *jx.Encoder) {
+	unwrapped := int(s)
+
+	e.Int(unwrapped)
+}
+
+// Decode decodes Machines from json.
+func (s *Machines) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode Machines to nil")
+	}
+	var unwrapped int
+	if err := func() error {
+		v, err := d.Int()
+		unwrapped = int(v)
+		if err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		return errors.Wrap(err, "alias")
+	}
+	*s = Machines(unwrapped)
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s Machines) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *Machines) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode implements json.Marshaler.
 func (s *Need) Encode(e *jx.Encoder) {
 	e.ObjStart()
@@ -3334,6 +3409,12 @@ func (s *NewAccount) encodeFields(e *jx.Encoder) {
 		s.Session.Encode(e)
 	}
 	{
+		if s.Machines.Set {
+			e.FieldStart("machines")
+			s.Machines.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("grants")
 		e.ArrStart()
 		for _, elem := range s.Grants {
@@ -3343,10 +3424,11 @@ func (s *NewAccount) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfNewAccount = [3]string{
+var jsonFieldsNameOfNewAccount = [4]string{
 	0: "name",
 	1: "session",
-	2: "grants",
+	2: "machines",
+	3: "grants",
 }
 
 // Decode decodes NewAccount from json.
@@ -3355,6 +3437,7 @@ func (s *NewAccount) Decode(d *jx.Decoder) error {
 		return errors.New("invalid: unable to decode NewAccount to nil")
 	}
 	var requiredBitSet [1]uint8
+	s.setDefaults()
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
@@ -3380,8 +3463,18 @@ func (s *NewAccount) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"session\"")
 			}
+		case "machines":
+			if err := func() error {
+				s.Machines.Reset()
+				if err := s.Machines.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"machines\"")
+			}
 		case "grants":
-			requiredBitSet[0] |= 1 << 2
+			requiredBitSet[0] |= 1 << 3
 			if err := func() error {
 				s.Grants = make([]Grant, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -3408,7 +3501,7 @@ func (s *NewAccount) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000111,
+		0b00001011,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -3859,6 +3952,46 @@ func (s OptInt64) MarshalJSON() ([]byte, error) {
 func (s *OptInt64) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		*s = OptInt64{}
+		return nil
+	}
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes Machines as json.
+func (o OptMachines) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes Machines from json.
+func (o *OptMachines) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptMachines to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptMachines) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptMachines) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptMachines{}
 		return nil
 	}
 	d := jx.DecodeBytes(data)
