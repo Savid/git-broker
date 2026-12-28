@@ -216,18 +216,21 @@ func TestStreamAfterPruning(t *testing.T) {
 
 	savid.account("container", "12h", grants())
 
-	note := func(reason string) {
-		if err := l.broker.NoteRefusal(t.Context(), broker.Client{Account: "container"}, nil, reason); err != nil {
+	note := func(account, reason string) {
+		if err := l.broker.NoteRefusal(t.Context(), broker.Client{Account: account}, nil, reason); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	note("old")
+	note("container", "old")
+	note("other", "old, and for the reader")
+	note("container", "old, and left out by its filter")
 
-	watching, _ := l.subscribe(srv, reader, "?type=request.refused&account=other", "")
-	start := watching.want("stream.ready")
-
-	note("old, but after the reader began")
+	// All of them are there before the reader begins. So once it has the one it
+	// asked for, it has read past the last one too.
+	watching, _ := l.subscribe(srv, reader, "?after=0&type=request.refused&account=other", "")
+	watching.want("stream.ready")
+	first := watching.want("request.refused")
 
 	for range 3 { // as it passes while git-broker runs
 		if err := l.broker.Prune(t.Context()); err != nil {
@@ -237,19 +240,16 @@ func TestStreamAfterPruning(t *testing.T) {
 		l.later(24*time.Hour - time.Minute)
 	}
 
-	note("new")
+	note("container", "new")
 
 	if err := l.broker.Prune(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := l.broker.NoteRefusal(t.Context(), broker.Client{Account: "other"}, nil, "for the reader"); err != nil {
-		t.Fatal(err)
-	}
-
+	note("other", "for the reader")
 	watching.want("request.refused")
 
-	for _, last := range []string{"0", start.id} {
+	for _, last := range []string{"0", first.id} {
 		away, _ := l.subscribe(srv, reader, "?type=request.refused", last)
 		away.want("stream.ready")
 
@@ -270,7 +270,7 @@ func TestStreamAfterPruning(t *testing.T) {
 		PrunedThrough int64
 	}
 
-	if code := savid.call(http.MethodGet, "/events?after="+start.id, nil, &page); code != http.StatusOK || len(page.Events) == 0 || page.PrunedThrough <= start.event.ID {
+	if code := savid.call(http.MethodGet, "/events?after="+first.id, nil, &page); code != http.StatusOK || len(page.Events) == 0 || page.PrunedThrough <= first.event.ID {
 		t.Errorf("got %+v", page)
 	}
 
