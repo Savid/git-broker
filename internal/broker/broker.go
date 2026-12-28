@@ -33,7 +33,24 @@ import (
 //go:embed schema.sql
 var schema string
 
-const schemaVersion = 1
+const schemaVersion = 3
+
+// several brings a database of version 1 up to date: an account can be used
+// from several machines.
+const several = `
+ALTER TABLE accounts ADD COLUMN machines INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE sessions ADD COLUMN held_until INTEGER NOT NULL DEFAULT 0;
+`
+
+// pruning does so for version 2: old events are removed.
+const pruning = `
+CREATE TABLE pruning (
+	one     INTEGER PRIMARY KEY CHECK (one = 1),
+	through INTEGER NOT NULL
+) STRICT;
+INSERT INTO pruning (one, through) VALUES (1, 0);
+CREATE INDEX events_by_time ON events (at);
+`
 
 // The errors callers turn into HTTP answers.
 var (
@@ -48,12 +65,16 @@ type RefusedError struct{ Reason string }
 
 func (r RefusedError) Error() string { return r.Reason }
 
-// Options tune a Broker. The zero value is what production uses.
+// Options tune a Broker.
 type Options struct {
 	// TokenLife is how long a token works. Zero takes an hour.
 	TokenLife time.Duration
 	// Now returns the current time; nil takes time.Now. Tests set it.
 	Now func() time.Time
+	// KeepLog is how long an event stays in the log, and MaxLog about how many
+	// bytes the log can take. Zero keeps everything.
+	KeepLog time.Duration
+	MaxLog  int64
 }
 
 // Broker is git-broker's state.
@@ -62,6 +83,11 @@ type Broker struct {
 	opt  Options
 	db   *sql.DB // one connection, so that writes follow one another
 	read *sql.DB
+
+	openedAt int64 // the newest event when the database was opened
+	measured bool  // whether sizes include what was there by then
+	sizes    logSizes
+	tooLarge chan struct{} // wakes whoever prunes
 
 	mu      sync.Mutex
 	changed chan struct{} // closed and replaced after every write
@@ -99,7 +125,7 @@ func Open(ctx context.Context, log *slog.Logger, path string, opt Options) (*Bro
 
 	db.SetMaxOpenConns(1)
 
-	b := &Broker{log: log, opt: opt, db: db, changed: make(chan struct{})}
+	b := &Broker{log: log, opt: opt, db: db, changed: make(chan struct{}), tooLarge: make(chan struct{}, 1)}
 	if err = b.migrate(ctx); err != nil {
 		_ = db.Close()
 
@@ -112,6 +138,10 @@ func Open(ctx context.Context, log *slog.Logger, path string, opt Options) (*Bro
 		return nil, fmt.Errorf("database: %w", err)
 	}
 
+	if b.openedAt, err = b.LastEvent(ctx); err != nil {
+		return nil, errors.Join(fmt.Errorf("database: %w", err), b.Close())
+	}
+
 	return b, nil
 }
 
@@ -122,16 +152,24 @@ func (b *Broker) migrate(ctx context.Context) error {
 			return err
 		}
 
+		var change string
+
 		switch version {
 		case schemaVersion:
 			return nil
 		case 0:
-			_, err := t.ExecContext(ctx, schema+"\nPRAGMA user_version = "+strconv.Itoa(schemaVersion)+";")
-
-			return err
+			change = schema
+		case 1:
+			change = several + pruning
+		case 2:
+			change = pruning
+		default:
+			return fmt.Errorf("database has version %d, this build knows %d", version, schemaVersion)
 		}
 
-		return fmt.Errorf("database has version %d, this build knows %d", version, schemaVersion)
+		_, err := t.ExecContext(ctx, change+"\nPRAGMA user_version = "+strconv.Itoa(schemaVersion)+";")
+
+		return err
 	})
 }
 
@@ -148,7 +186,8 @@ type querier interface {
 
 type tx struct {
 	*sql.Tx
-	now time.Time
+	now    time.Time
+	logged map[string]int64 // bytes that this adds to the log, by account
 }
 
 // write runs fn in a transaction and then wakes everyone who waits on a
@@ -162,7 +201,8 @@ func (b *Broker) write(ctx context.Context, fn func(ctx context.Context, t *tx) 
 		return fmt.Errorf("database: %w", err)
 	}
 
-	if err = fn(ctx, &tx{Tx: dbtx, now: b.opt.Now()}); err != nil {
+	t := &tx{Tx: dbtx, now: b.opt.Now(), logged: map[string]int64{}}
+	if err = fn(ctx, t); err != nil {
 		_ = dbtx.Rollback()
 
 		return err
@@ -170,6 +210,13 @@ func (b *Broker) write(ctx context.Context, fn func(ctx context.Context, t *tx) 
 
 	if err = dbtx.Commit(); err != nil {
 		return fmt.Errorf("database: %w", err)
+	}
+
+	if size := b.sizes.add(t.logged); b.opt.MaxLog > 0 && size > b.opt.MaxLog {
+		select {
+		case b.tooLarge <- struct{}{}:
+		default: // it has been told
+		}
 	}
 
 	b.mu.Lock()

@@ -319,6 +319,7 @@ func TestNarrowedToken(t *testing.T) {
 			`-c http.http://github.com/.extraHeader="Authorization: Basic $(printf x:$T | base64 -w0)" `
 	}
 
+	c.refused("git-broker token -for 59s", "at least 1m")
 	c.ok(with(`{"repos":["github.com/savid/a"],"can":["read"]}`) + "fetch")
 	c.refused(with(`{"repos":["github.com/savid/a"],"can":["read"]}`)+"push origin HEAD:agent/x", "blocked by this token's own limit (only read, github.com/savid/a until")
 	c.refused(with(`{"repos":["github.com/savid/b"]}`)+"fetch", "blocked by this token's own limit")
@@ -404,8 +405,13 @@ func TestSessionRunsOut(t *testing.T) {
 
 	fetch := c.start("cd a && git fetch")
 
+	asks := savid.waiting()
+	if asks.ExtendsBy != "2h0m0s" {
+		t.Errorf("a yes gives %q", asks.ExtendsBy)
+	}
+
 	// It gets the account's 2 hours, so a yes for one hour would be wrong.
-	if code := savid.call(http.MethodPost, "/approvals/"+savid.waiting().ID+"/answer", dict{"decision": "allow", "for": "1h"}, nil); code != http.StatusBadRequest {
+	if code := savid.call(http.MethodPost, "/approvals/"+asks.ID+"/answer", dict{"decision": "allow", "for": "1h"}, nil); code != http.StatusBadRequest {
 		t.Errorf("extending it for an hour = %d", code)
 	}
 

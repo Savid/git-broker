@@ -74,8 +74,11 @@ type options struct {
 	hold      time.Duration
 	tokenLife time.Duration
 	patience  time.Duration
+	keepLog   time.Duration
 	// wrap puts something in front of the fake GitHub.
 	wrap func(http.Handler) http.Handler
+	// more are further git servers.
+	more []gateway.Server
 }
 
 // lab is a running git-broker with a fake GitHub behind it.
@@ -153,13 +156,13 @@ func newLab(t *testing.T, opt options) *lab {
 		t.Fatal(err)
 	}
 
-	if l.broker, err = broker.Open(t.Context(), log, filepath.Join(l.dir, "test.db"), broker.Options{Now: l.now, TokenLife: opt.tokenLife}); err != nil {
+	if l.broker, err = broker.Open(t.Context(), log, filepath.Join(l.dir, "test.db"), broker.Options{Now: l.now, TokenLife: opt.tokenLife, KeepLog: opt.keepLog}); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Cleanup(func() { _ = l.broker.Close() })
 
-	signer := signing.Signer{Dir: filepath.Join(l.dir, "keys"), Email: email}
+	signer := signing.Signer{Dir: filepath.Join(l.dir, "keys"), Emails: map[string]string{"github.com": email}}
 
 	manage, err := server.New(log, server.Config{Broker: l.broker, Signer: signer, Machine: machine.ByAddress(), Version: "test", Now: l.now})
 	if err != nil {
@@ -168,14 +171,16 @@ func newLab(t *testing.T, opt options) *lab {
 
 	l.manage = manage
 
-	copies := changes.NewReader(filepath.Join(l.dir, "repos"))
+	copies := changes.NewReader(t.Context(), log, filepath.Join(l.dir, "repos"), 0, nil)
 	t.Cleanup(copies.Close)
+
+	gh := github.New(github.Config{
+		Server: "github.com", Web: api, API: api, Uploads: api.JoinPath("/_uploads"), Tokens: filepath.Join(l.dir, "tokens"), Patience: opt.patience,
+	})
 
 	l.gateway = gateway.New(log, gateway.Config{
 		Broker: l.broker, Signer: signer, Machine: machine.ByAddress(), URL: "https://example.com", Hold: opt.hold, Temp: filepath.Join(l.dir, "tmp"),
-		GitHub: github.New(github.Config{
-			Server: "github.com", Web: api, API: api, Uploads: api.JoinPath("/_uploads"), Tokens: filepath.Join(l.dir, "tokens"), Patience: opt.patience,
-		}),
+		GitHub: gh, Others: opt.more,
 		Changes: copies,
 	})
 
@@ -299,10 +304,16 @@ func grants() []dict {
 func (c *tool) account(name, session string, grants []dict) string {
 	c.t.Helper()
 
+	return c.accountWith(name, dict{"name": name, "session": session, "grants": grants})
+}
+
+func (c *tool) accountWith(name string, settings dict) string {
+	c.t.Helper()
+
 	var out struct {
 		Login string `json:"login"`
 	}
-	if code := c.call(http.MethodPost, "/accounts", dict{"name": name, "session": session, "grants": grants}, &out); code != http.StatusCreated {
+	if code := c.call(http.MethodPost, "/accounts", settings, &out); code != http.StatusCreated {
 		c.t.Fatalf("creating account %s = %d", name, code)
 	}
 
@@ -316,9 +327,12 @@ type approval struct {
 	Session string `json:"session"`
 	Machine string `json:"machine"`
 	Exact   bool   `json:"exact"`
-	Diff    string `json:"diff"`
-	Note    string `json:"note"`
-	Needs   []struct {
+
+	ExtendsBy string `json:"extendsBy"`
+
+	Diff  string `json:"diff"`
+	Note  string `json:"note"`
+	Needs []struct {
 		Action, Repo, Ref, Detail string
 	} `json:"needs"`
 	Changes []struct {

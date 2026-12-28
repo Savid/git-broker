@@ -20,7 +20,9 @@ const (
 func newSigner(t *testing.T) signing.Signer {
 	t.Helper()
 
-	s := signing.Signer{Dir: filepath.Join(t.TempDir(), "keys"), Email: "savid@example.com"}
+	s := signing.Signer{Dir: filepath.Join(t.TempDir(), "keys"), Emails: map[string]string{
+		"github.com": "savid@example.com", "git.example.com": "savid@git.example.com", "unset.example.com": "",
+	}}
 	if err := s.Create("agent"); err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +82,8 @@ func TestSignsOnlyOwnCommitsAndTags(t *testing.T) {
 	}{
 		"commit":                  {tree + author + me + "\nx", true},
 		"tag":                     {"object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1\ntagger s <savid@example.com> 1700000000 +0000\n\nx", true},
+		"another server's email":  {tree + author + "committer s <savid@git.example.com> 1700000000 +0000\n\nx", true},
+		"no email":                {tree + author + "committer s <> 1700000000 +0000\n\nx", false},
 		"another committer":       {tree + author + "committer b <b@example.com> 1700000000 +0000\n\nx", false},
 		"two committers":          {tree + author + "committer b <b@example.com> 1700000000 +0000\n" + me + "\nx", false},
 		"committer in a message":  {tree + author + "\n" + me, false},

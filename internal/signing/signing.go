@@ -23,12 +23,13 @@ import (
 type Signer struct {
 	// Dir holds the private keys, one file per account.
 	Dir string
-	// Email is the committer whose commits are signed. GitHub shows a
-	// signature as verified only when it matches the account's.
-	Email string
+	// Emails are the committers whose commits are signed, by server. GitHub
+	// shows a signature as verified only when it matches the account's. A
+	// commit does not say where it goes, so any of them will do.
+	Emails map[string]string
 }
 
-// ErrNotSigned is returned for anything but a commit or a tag by Email.
+// ErrNotSigned is returned for anything but a commit or a tag by one of Emails.
 var ErrNotSigned = errors.New("only commits and tags with the configured email are signed")
 
 var (
@@ -42,7 +43,7 @@ func (s Signer) Sign(account string, payload []byte) ([]byte, error) {
 	head, _, _ := bytes.Cut(payload, []byte("\n\n"))
 
 	by := person.FindAllSubmatch(head, -1)
-	if !object.Match(payload) || len(by) != 1 || s.Email == "" || string(by[0][2]) != s.Email {
+	if !object.Match(payload) || len(by) != 1 || !s.signsFor(string(by[0][2])) {
 		return nil, ErrNotSigned
 	}
 
@@ -71,6 +72,16 @@ func (s Signer) Sign(account string, payload []byte) ([]byte, error) {
 	}{1, key.PublicKey().Marshal(), "git", "", "sha512", ssh.Marshal(sig)})
 
 	return pem.EncodeToMemory(&pem.Block{Type: "SSH SIGNATURE", Bytes: append([]byte("SSHSIG"), blob...)}), nil
+}
+
+func (s Signer) signsFor(email string) bool {
+	for _, e := range s.Emails {
+		if e != "" && e == email {
+			return true
+		}
+	}
+
+	return false
 }
 
 // Public returns the public half of an account's key, in the form GitHub takes.

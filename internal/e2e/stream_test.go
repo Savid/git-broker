@@ -201,3 +201,86 @@ func TestStuckSubscriber(t *testing.T) {
 		t.Error("no request finished")
 	}
 }
+
+// A reader that was away for longer than events are kept is told that it missed
+// some, once, and then gets what is left. One that saw them all is not, even if
+// its filter left them out.
+func TestStreamAfterPruning(t *testing.T) {
+	t.Parallel()
+
+	l := newLab(t, options{keepLog: 48 * time.Hour})
+	savid := l.admin()
+	reader := l.login("reader", broker.ReadEvents)
+	srv := httptest.NewServer(from(toolIP, l.manage))
+	t.Cleanup(srv.Close)
+
+	savid.account("container", "12h", grants())
+
+	note := func(reason string) {
+		if err := l.broker.NoteRefusal(t.Context(), broker.Client{Account: "container"}, nil, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	note("old")
+
+	watching, _ := l.subscribe(srv, reader, "?type=request.refused&account=other", "")
+	start := watching.want("stream.ready")
+
+	note("old, but after the reader began")
+
+	for range 3 { // as it passes while git-broker runs
+		if err := l.broker.Prune(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		l.later(24*time.Hour - time.Minute)
+	}
+
+	note("new")
+
+	if err := l.broker.Prune(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := l.broker.NoteRefusal(t.Context(), broker.Client{Account: "other"}, nil, "for the reader"); err != nil {
+		t.Fatal(err)
+	}
+
+	watching.want("request.refused")
+
+	for _, last := range []string{"0", start.id} {
+		away, _ := l.subscribe(srv, reader, "?type=request.refused", last)
+		away.want("stream.ready")
+
+		if m := away.want("stream.missed"); m.id != last || !strings.Contains(m.event.Reason, "were removed") {
+			t.Errorf("got %+v", m)
+		}
+
+		if m := away.want("request.refused"); m.event.Reason != "new" {
+			t.Errorf("got %+v", m.event)
+		}
+
+		away.want("request.refused")
+	}
+
+	var page struct {
+		Events        []event
+		ReadTo        int64
+		PrunedThrough int64
+	}
+
+	if code := savid.call(http.MethodGet, "/events?after="+start.id, nil, &page); code != http.StatusOK || len(page.Events) == 0 || page.PrunedThrough <= start.event.ID {
+		t.Errorf("got %+v", page)
+	}
+
+	// A filter that finds nothing does not hold a reader back.
+	if code := savid.call(http.MethodGet, "/events?type=login.refused", nil, &page); code != http.StatusOK || len(page.Events) != 0 || page.ReadTo <= page.PrunedThrough {
+		t.Errorf("got %+v", page)
+	}
+
+	// Whoever saw the last one that was removed missed nothing.
+	current, _ := l.subscribe(srv, reader, "?type=request.refused", strconv.FormatInt(page.PrunedThrough, 10))
+	current.want("stream.ready")
+	current.want("request.refused")
+}

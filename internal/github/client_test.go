@@ -51,6 +51,13 @@ func TestTokens(t *testing.T) {
 		}
 	}
 
+	// Another server can have an owner of the same name.
+	for _, repo := range []string{"git.example.com/savid/a", "github.com.example/savid/a", "savid/a"} {
+		if got, err := c.Token(need("github.com/savid/a", repo)); err == nil {
+			t.Errorf("Token for %s = %q", repo, got)
+		}
+	}
+
 	if got, err := c.Token(need("")); got != "rest" || err != nil {
 		t.Errorf("without an owner = %q, %v, want the default", got, err)
 	}
@@ -61,6 +68,19 @@ func TestTokens(t *testing.T) {
 
 	if _, err := c.Token(need("github.com/savid/a")); err == nil {
 		t.Error("used a token that every user of the host can read")
+	}
+}
+
+func TestServerIsLowerCase(t *testing.T) {
+	t.Parallel()
+
+	c := github.New(github.Config{Server: "Git.Example.com"})
+	if err := c.CheckRepo("git.example.com/savid/a"); err != nil || c.Name() != "git.example.com" {
+		t.Errorf("%s does not have its own repo: %v", c.Name(), err)
+	}
+
+	if public, err := c.Public(t.Context(), "git.example.com/savid/a", ""); public || err == nil {
+		t.Errorf("without an API, public = %v, %v", public, err)
 	}
 }
 

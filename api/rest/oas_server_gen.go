@@ -71,8 +71,9 @@ type Handler interface {
 	// ListEvents implements listEvents operation.
 	//
 	// Needs the `events` right. Oldest first, 100 at a time unless `limit` says otherwise. To read on,
-	// pass the last event's ID as `after`. An `after` past the newest event gets a 409: the log was
-	// restored from a backup.
+	// pass `readTo` as `after`. An `after` past the newest event gets a 409: the log was restored from a
+	// backup. The oldest events are removed after a while: if `prunedThrough` is higher than your `after`,
+	// you may have missed some.
 	//
 	// GET /api/v1/events
 	ListEvents(ctx context.Context, params ListEventsParams) (*ListEventsOK, error)
@@ -84,13 +85,16 @@ type Handler interface {
 	ListLimits(ctx context.Context) (*ListLimitsOK, error)
 	// ListSessions implements listSessions operation.
 	//
-	// Needs the `manage` right.
+	// Needs the `manage` right. An account for several machines has a session for each, which leaves the
+	// list 30 days after it ended. A machine that comes back after that starts a new session, if no limit
+	// stops it.
 	//
 	// GET /api/v1/sessions
 	ListSessions(ctx context.Context) (*ListSessionsOK, error)
 	// ReplaceAccountLogin implements replaceAccountLogin operation.
 	//
-	// Needs the `manage` right. The old login and every token it fetched stop working.
+	// Needs the `manage` right. The old login and every token it fetched stop working, and the machines
+	// that used it no longer count.
 	//
 	// POST /api/v1/accounts/{name}/login
 	ReplaceAccountLogin(ctx context.Context, params ReplaceAccountLoginParams) (*ReplaceAccountLoginOK, error)
@@ -111,7 +115,8 @@ type Handler interface {
 	// RevokeSession implements revokeSession operation.
 	//
 	// Needs the `manage` right. The answer is the limit that keeps it stopped; lift that limit to let it
-	// start again.
+	// start again. A machine that has no session, such as one that was turned away, can be stopped ahead
+	// as `ACCOUNT@MACHINE`, if its account is for several machines.
 	//
 	// POST /api/v1/sessions/{id}/revoke
 	RevokeSession(ctx context.Context, req OptReason, params RevokeSessionParams) (*Limit, error)
@@ -136,6 +141,10 @@ type Handler interface {
 	// Without either, the stream starts with what happens next. An ID past the newest event gets a 409:
 	// the log was restored from a backup, and IDs are used again. Then read it again from 0.
 	//
+	// The oldest events are removed after a while. If that happened to events after the ID you gave, or
+	// before you got to them, `stream.missed` says so, and the stream goes on with those that are left.
+	// Look at the approvals, limits and sessions then, instead of relying on the log.
+	//
 	// The first event is always `stream.ready`, whose ID is where the stream starts: keep it, so that you
 	// can catch up even if you are cut off before anything happens. A `: ping` comment keeps idle
 	// connections open. A reader that stops reading is cut off after a few seconds, and never holds up git
@@ -147,7 +156,13 @@ type Handler interface {
 	//
 	// Needs the `manage` right. It applies to the next request, and cuts off running ones that it no
 	// longer allows. Approvals already given stay until they end or are revoked. A shorter session length
-	// also cuts the open session to at most that long from now.
+	// also cuts the open sessions to at most that long from now. A longer one starts with the next
+	// session, or when this one is extended: an open session keeps its end. To start it now, revoke the
+	// session and lift the limit that sets.
+	//
+	// Fewer `machines`, or a change between one and several, ends the account's sessions with their
+	// approvals, and its machines start again. Between one and several it is refused while a session of
+	// the account has a limit.
 	//
 	// PUT /api/v1/accounts/{name}
 	UpdateAccount(ctx context.Context, req *AccountSettings, params UpdateAccountParams) (*Account, error)

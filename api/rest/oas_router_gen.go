@@ -849,7 +849,7 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 								return r, true
 							case "PUT":
 								r.name = UpdateAccountOperation
-								r.summary = "Replace an account's grants and session length"
+								r.summary = "Replace an account's settings"
 								r.operationID = "updateAccount"
 								r.operationGroup = ""
 								r.pathPattern = "/api/v1/accounts/{name}"
