@@ -8,6 +8,14 @@ import (
 )
 
 // setDefaults set default value of fields.
+func (s *AccountSettings) setDefaults() {
+	{
+		val := int(1)
+		s.Machines.SetTo(Machines(val))
+	}
+}
+
+// setDefaults set default value of fields.
 func (s *Grant) setDefaults() {
 	{
 		val := bool(false)
@@ -16,6 +24,14 @@ func (s *Grant) setDefaults() {
 	{
 		val := bool(false)
 		s.PublicOnly.SetTo(val)
+	}
+}
+
+// setDefaults set default value of fields.
+func (s *NewAccount) setDefaults() {
+	{
+		val := int(1)
+		s.Machines.SetTo(Machines(val))
 	}
 }
 

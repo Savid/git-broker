@@ -96,9 +96,11 @@ func refuse(format string, args ...any) error {
 
 // Config says where GitHub is.
 type Config struct {
-	// Server is the name grants use, such as github.com.
+	// Server is the name grants use, such as github.com. Grants are in lower
+	// case, and New makes this so too.
 	Server string
 	// Web serves git, API the REST and GraphQL APIs, Uploads release files.
+	// Without an API only git works, and every repo counts as private.
 	Web, API, Uploads *url.URL
 	// Tokens is a directory with one file per repo owner, plus an optional
 	// "default" for owners without one.
@@ -120,6 +122,8 @@ type Client struct {
 
 // New returns a client for one GitHub server.
 func New(cfg Config) *Client {
+	cfg.Server = strings.ToLower(cfg.Server)
+
 	carry := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:     true,
@@ -137,6 +141,15 @@ func New(cfg Config) *Client {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
+
+// Name is how grants and git addresses name the server.
+func (c *Client) Name() string { return c.Server }
+
+// GitAddress is where git is served.
+func (c *Client) GitAddress() *url.URL { return c.Web }
+
+// RoundTrip carries a request that is passed on.
+func (c *Client) RoundTrip(r *http.Request) (*http.Response, error) { return c.Transport.RoundTrip(r) }
 
 var plainName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
@@ -179,7 +192,12 @@ func (c *Client) Token(needs []policy.Need) (string, error) {
 			continue
 		}
 
-		owner := strings.Split(n.Repo, "/")[1]
+		path, here := strings.CutPrefix(n.Repo, c.Server+"/")
+		if !here {
+			return "", refuse("that repo is on another server")
+		}
+
+		owner, _, _ := strings.Cut(path, "/")
 
 		t, err := c.read(owner)
 		if errors.Is(err, fs.ErrNotExist) {

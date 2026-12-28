@@ -3,6 +3,8 @@ package broker
 import (
 	"context"
 	"fmt"
+	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/savid/git-broker/pkg/policy"
@@ -139,7 +141,17 @@ func (t *tx) exists(ctx context.Context, on policy.Target) error {
 	case policy.OnAccount:
 		query = "SELECT 1 FROM accounts WHERE name = ?"
 	case policy.OnSession:
-		query = "SELECT 1 FROM sessions WHERE id = ?"
+		// A machine that was turned away has no session yet, and the log names
+		// it. It can be kept out before it gets a place.
+		if account, machine, ok := strings.Cut(on.ID, "@"); ok {
+			if ip, err := netip.ParseAddr(machine); machine == "" || err == nil && ip.Unmap().String() != machine {
+				return fmt.Errorf("%w: write the machine as the log does", ErrInvalid)
+			}
+
+			query, id = "SELECT 1 FROM accounts WHERE name = ? AND machines > 1", account
+		} else {
+			query = "SELECT 1 FROM sessions WHERE id = ?"
+		}
 	case policy.OnToken:
 		n, err := parseID(tokenID, on.ID)
 		if err != nil {
@@ -225,7 +237,7 @@ func (t *tx) limitEvent(ctx context.Context, kind EventType, l Limit) Event {
 		e.Account = l.On.ID
 	case policy.OnSession:
 		e.Session = l.On.ID
-		_ = t.QueryRowContext(ctx, "SELECT account FROM sessions WHERE id = ?", l.On.ID).Scan(&e.Account)
+		e.Account, _, _ = strings.Cut(l.On.ID, "@") // the limit can outlive the session
 	case policy.OnToken:
 		e.Token = l.On.ID
 		if id, err := parseID(tokenID, l.On.ID); err == nil {

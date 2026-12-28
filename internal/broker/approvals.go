@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -19,6 +20,9 @@ const (
 	askAgain = time.Hour
 	// maxAsks is how many requests one session can have waiting.
 	maxAsks = 3
+	// maxAccountAsks is how many all sessions of an account can have waiting,
+	// so that one with many machines cannot bury the questions of others.
+	maxAccountAsks = 20
 	// maxApproval is the longest an approval lasts.
 	maxApproval = 24 * time.Hour
 )
@@ -63,6 +67,9 @@ type Approval struct {
 	Needs   []policy.Need `json:"needs"`
 	// Exact says that it can be allowed once, for this very request.
 	Exact bool `json:"exact"`
+	// ExtendsBy is how long a yes to extending a session gives it now. It is
+	// read from the account each time, as the yes itself does.
+	ExtendsBy string `json:"extendsBy,omitempty"`
 	Details
 	RequestedAt time.Time `json:"requestedAt"`
 	// ExpiresAt is when the question goes away unanswered.
@@ -78,16 +85,18 @@ func exact(needs []policy.Need) bool {
 	return !slices.ContainsFunc(needs, func(n policy.Need) bool { return n.Digest == "" })
 }
 
-const approvalColumns = `id, status, account, session, machine, needs, details, diff, requested_at, expires_at, answered_at, answered_by, once, until`
+const approvalColumns = `id, status, account, session, machine, needs, details, diff, requested_at, expires_at, answered_at, answered_by, once, until,
+	(SELECT session_ms FROM accounts WHERE name = approvals.account)`
 
 func scanApproval(row scanner) (Approval, error) {
 	var (
 		a                               Approval
 		id, asked, ends, answered, till int64
 		needs, details                  string
+		session                         sql.NullInt64 // none once the account is deleted
 	)
 
-	if err := row.Scan(&id, &a.Status, &a.Account, &a.Session, &a.Machine, &needs, &details, &a.Diff, &asked, &ends, &answered, &a.AnsweredBy, &a.Once, &till); err != nil {
+	if err := row.Scan(&id, &a.Status, &a.Account, &a.Session, &a.Machine, &needs, &details, &a.Diff, &asked, &ends, &answered, &a.AnsweredBy, &a.Once, &till, &session); err != nil {
 		return a, err
 	}
 
@@ -101,6 +110,10 @@ func scanApproval(row scanner) (Approval, error) {
 
 	a.ID, a.Exact = showID(approvalID, id), exact(a.Needs)
 	a.RequestedAt, a.ExpiresAt, a.AnsweredAt, a.Until = fromMillis(asked), fromMillis(ends), fromMillis(answered), fromMillis(till)
+
+	if a.Status == Pending && session.Valid && a.Needs[0].Action == policy.Extend {
+		a.ExtendsBy = (time.Duration(session.Int64) * time.Millisecond).String()
+	}
 
 	return a, nil
 }
@@ -201,7 +214,13 @@ func asked(ctx context.Context, q querier, c Client, needs []policy.Need, now ti
 		return "", RefusedError{fmt.Sprintf("this session already has %d requests waiting for approval", open)}
 	}
 
-	return "", nil
+	err = q.QueryRowContext(ctx, `SELECT count(*) FROM approvals WHERE status = 'pending' AND expires_at > ?
+		AND session IN (SELECT id FROM sessions WHERE account = ?)`, now.UnixMilli(), c.Account).Scan(&open)
+	if err == nil && open >= maxAccountAsks {
+		err = RefusedError{fmt.Sprintf("the machines of account %s already have %d requests waiting for approval", c.Account, open)}
+	}
+
+	return "", err
 }
 
 // Raise asks for approval and returns the question's ID. The same question is
@@ -211,6 +230,13 @@ func (b *Broker) Raise(ctx context.Context, c Client, needs []policy.Need, detai
 	needs = slices.Clone(needs)
 	for i := range needs {
 		needs[i].Public = false // not saved, so it must not tell questions apart
+		needs[i].Detail = cut(needs[i].Detail, maxField)
+
+		// The branch says what the answer covers, so it is never cut. No real
+		// one is as long.
+		if len(needs[i].Ref) > maxField {
+			return "", RefusedError{"the name of the branch is too long"}
+		}
 	}
 
 	id, err := asked(ctx, b.read, c, needs, b.opt.Now())
@@ -222,6 +248,8 @@ func (b *Broker) Raise(ctx context.Context, c Client, needs []policy.Need, detai
 	if d.Changes == nil {
 		d.Changes = []changes.Change{}
 	}
+
+	d = d.shorten()
 
 	err = b.write(ctx, func(ctx context.Context, t *tx) error {
 		// Its session may have ended while the details were read.
@@ -248,7 +276,18 @@ func (b *Broker) Raise(ctx context.Context, c Client, needs []policy.Need, detai
 		}
 
 		id = showID(approvalID, n)
-		_, execErr = t.event(ctx, Event{Type: ApprovalRequested, Approval: id, Needs: needs, Until: ending(expires)}.of(c))
+
+		a, execErr := readApproval(ctx, t, id)
+		if execErr != nil {
+			return execErr
+		}
+
+		e := Event{Type: ApprovalRequested, Approval: id, Needs: needs, Until: ending(expires)}
+		if a.ExtendsBy != "" {
+			e.Reason = "for " + a.ExtendsBy
+		}
+
+		_, execErr = t.event(ctx, e.of(c))
 
 		return execErr
 	})
@@ -375,8 +414,13 @@ func (t *tx) saveAnswer(ctx context.Context, a Approval) error {
 		return err
 	}
 
-	if _, err = t.ExecContext(ctx, "UPDATE approvals SET status = ?, diff = '', answered_at = ?, answered_by = ?, once = ?, until = ? WHERE id = ?",
-		a.Status, millis(a.AnsweredAt), a.AnsweredBy, a.Once, millis(a.Until), id); err != nil {
+	details := a.Details
+	if a.Status != Allowed {
+		details = details.ended()
+	}
+
+	if _, err = t.ExecContext(ctx, "UPDATE approvals SET status = ?, details = ?, diff = '', answered_at = ?, answered_by = ?, once = ?, until = ? WHERE id = ?",
+		a.Status, toJSON(details), millis(a.AnsweredAt), a.AnsweredBy, a.Once, millis(a.Until), id); err != nil {
 		return err
 	}
 
@@ -437,7 +481,7 @@ func (t *tx) endApproval(ctx context.Context, a Approval, status Status, e Event
 		return err
 	}
 
-	if _, err = t.ExecContext(ctx, "UPDATE approvals SET status = ?, diff = '' WHERE id = ?", status, n); err != nil {
+	if _, err = t.ExecContext(ctx, "UPDATE approvals SET status = ?, details = ?, diff = '' WHERE id = ?", status, toJSON(a.ended()), n); err != nil {
 		return err
 	}
 

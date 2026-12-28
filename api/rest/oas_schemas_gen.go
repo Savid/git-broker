@@ -19,9 +19,11 @@ func (s *ProblemStatusCode) Error() string {
 // Ref: #/components/schemas/Account
 type Account struct {
 	Name string `json:"name"`
-	// How long a session lasts before it has to be extended.
-	Session string  `json:"session"`
-	Grants  []Grant `json:"grants"`
+	// How long a session lasts before it has to be extended. At most 720h, which is 30 days.
+	Session string `json:"session"`
+	// How many machines can use it at once.
+	Machines int     `json:"machines"`
+	Grants   []Grant `json:"grants"`
 	// The public SSH key this account's commits are signed with. Empty if its file is missing. Then delete
 	// the account and create it again.
 	SigningKey string    `json:"signingKey"`
@@ -36,6 +38,11 @@ func (s *Account) GetName() string {
 // GetSession returns the value of Session.
 func (s *Account) GetSession() string {
 	return s.Session
+}
+
+// GetMachines returns the value of Machines.
+func (s *Account) GetMachines() int {
+	return s.Machines
 }
 
 // GetGrants returns the value of Grants.
@@ -63,6 +70,11 @@ func (s *Account) SetSession(val string) {
 	s.Session = val
 }
 
+// SetMachines sets the value of Machines.
+func (s *Account) SetMachines(val int) {
+	s.Machines = val
+}
+
 // SetGrants sets the value of Grants.
 func (s *Account) SetGrants(val []Grant) {
 	s.Grants = val
@@ -80,13 +92,19 @@ func (s *Account) SetCreatedAt(val time.Time) {
 
 // Ref: #/components/schemas/AccountSettings
 type AccountSettings struct {
-	Session Duration `json:"session"`
-	Grants  []Grant  `json:"grants"`
+	Session  SessionLength `json:"session"`
+	Machines OptMachines   `json:"machines"`
+	Grants   []Grant       `json:"grants"`
 }
 
 // GetSession returns the value of Session.
-func (s *AccountSettings) GetSession() Duration {
+func (s *AccountSettings) GetSession() SessionLength {
 	return s.Session
+}
+
+// GetMachines returns the value of Machines.
+func (s *AccountSettings) GetMachines() OptMachines {
+	return s.Machines
 }
 
 // GetGrants returns the value of Grants.
@@ -95,8 +113,13 @@ func (s *AccountSettings) GetGrants() []Grant {
 }
 
 // SetSession sets the value of Session.
-func (s *AccountSettings) SetSession(val Duration) {
+func (s *AccountSettings) SetSession(val SessionLength) {
 	s.Session = val
+}
+
+// SetMachines sets the value of Machines.
+func (s *AccountSettings) SetMachines(val OptMachines) {
+	s.Machines = val
 }
 
 // SetGrants sets the value of Grants.
@@ -274,7 +297,11 @@ type Approval struct {
 	// Whether it can be allowed once, for this very request. A client that asks ahead of a task, or only
 	// wants to read, can only be allowed for a while.
 	Exact bool `json:"exact"`
-	// What a push or a merge would change, worked out by git-broker from the commits themselves.
+	// For `extend` while it waits: how long the session goes on after a yes, which is the account's
+	// session length.
+	ExtendsBy OptString `json:"extendsBy"`
+	// What a push or a merge would change, worked out by git-broker from the commits themselves. Long
+	// lists of files are cut, which `note` says. Once the approval has ended, the lists are empty.
 	Changes []Change `json:"changes"`
 	// The API call that waits, if it is one, or with `sign` as its method the commit or tag to sign.
 	Request OptApprovalRequest `json:"request"`
@@ -327,6 +354,11 @@ func (s *Approval) GetNeeds() []Need {
 // GetExact returns the value of Exact.
 func (s *Approval) GetExact() bool {
 	return s.Exact
+}
+
+// GetExtendsBy returns the value of ExtendsBy.
+func (s *Approval) GetExtendsBy() OptString {
+	return s.ExtendsBy
 }
 
 // GetChanges returns the value of Changes.
@@ -414,6 +446,11 @@ func (s *Approval) SetExact(val bool) {
 	s.Exact = val
 }
 
+// SetExtendsBy sets the value of ExtendsBy.
+func (s *Approval) SetExtendsBy(val OptString) {
+	s.ExtendsBy = val
+}
+
 // SetChanges sets the value of Changes.
 func (s *Approval) SetChanges(val []Change) {
 	s.Changes = val
@@ -468,7 +505,7 @@ func (s *Approval) SetUntil(val OptDateTime) {
 type ApprovalRequest struct {
 	Method string `json:"method"`
 	Path   string `json:"path"`
-	// What it sends, cut if it is long.
+	// What it sends, cut if it is long. Missing once the approval has ended.
 	Body OptString `json:"body"`
 }
 
@@ -726,6 +763,8 @@ type Event struct {
 	Limit    OptString `json:"limit"`
 	Request  OptInt64  `json:"request"`
 	Needs    []Need    `json:"needs"`
+	// How many more needs there were than fit in an event. A long name in `needs` ends in `[cut]`.
+	NeedsOmitted OptInt `json:"needsOmitted"`
 	// An account's grants after it was created or changed.
 	Grants []Grant   `json:"grants"`
 	Reason OptString `json:"reason"`
@@ -792,6 +831,11 @@ func (s *Event) GetRequest() OptInt64 {
 // GetNeeds returns the value of Needs.
 func (s *Event) GetNeeds() []Need {
 	return s.Needs
+}
+
+// GetNeedsOmitted returns the value of NeedsOmitted.
+func (s *Event) GetNeedsOmitted() OptInt {
+	return s.NeedsOmitted
 }
 
 // GetGrants returns the value of Grants.
@@ -874,6 +918,11 @@ func (s *Event) SetNeeds(val []Need) {
 	s.Needs = val
 }
 
+// SetNeedsOmitted sets the value of NeedsOmitted.
+func (s *Event) SetNeedsOmitted(val OptInt) {
+	s.NeedsOmitted = val
+}
+
 // SetGrants sets the value of Grants.
 func (s *Event) SetGrants(val []Grant) {
 	s.Grants = val
@@ -900,19 +949,26 @@ func (s *Event) SetUntil(val OptDateTime) {
 //   - `request.refused`: `reason` names what said no.
 //   - `request.finished`: an allowed request ended. `request` is the ID of its `request.allowed`.
 //     `reason` says what went wrong, which GitHub can answer with a status of 200.
-//   - `approval.requested`: a request waits for an answer. Read it by its ID in `approval`.
+//   - `approval.requested`: a request waits for an answer. Read it by its ID in `approval`. For an
+//     `extend`, `reason` says how long a yes gives.
 //   - `approval.allowed`, `approval.refused`: `by` answered it.
 //   - `approval.expired`: nobody answered.
 //   - `approval.ended`: extra access was used, ran out or was revoked.
 //   - `limit.set`, `limit.lifted`, `limit.ended`: a limit was added, removed, or ran out.
 //   - `session.opened`, `session.extended`, `session.expired`, `session.revoked`.
 //   - `token.issued`, `token.revoked`.
-//   - `token.moved`: a session moved to another machine, and its old tokens died.
-//   - `token.refused`: a token was used from another machine than its own. It may have been copied.
-//   - `account.created`, `account.changed`, `account.deleted`.
+//   - `token.moved`: a session moved to another machine, and its old tokens died. If they had all ended
+//     before, there is only a `token.issued` for the new machine.
+//   - `token.refused`: a token was used from another machine than its own, and may have been copied. Or
+//     the account is in use on as many machines as it may be, and another one was turned away.
+//   - `account.created`, `account.changed`, `account.deleted`. `reason` holds the session length and
+//     the number of machines, if there can be several, or says that the login was replaced.
 //   - `login.created`, `login.deleted`: a management login. `by` is its name.
 //   - `login.refused`: a management login was used from another machine than its own.
 //   - `stream.ready`: only in the stream, never in the log.
+//   - `stream.missed`: only in the stream. Events after this ID were removed from the log before you
+//     read them. Some of them may not have been of the types and accounts you asked for. `reason` says
+//     up to which ID.
 //
 // Ref: #/components/schemas/EventType
 type EventType string
@@ -944,6 +1000,7 @@ const (
 	EventTypeLoginDeleted      EventType = "login.deleted"
 	EventTypeLoginRefused      EventType = "login.refused"
 	EventTypeStreamReady       EventType = "stream.ready"
+	EventTypeStreamMissed      EventType = "stream.missed"
 )
 
 // AllValues returns all EventType values.
@@ -975,6 +1032,7 @@ func (EventType) AllValues() []EventType {
 		EventTypeLoginDeleted,
 		EventTypeLoginRefused,
 		EventTypeStreamReady,
+		EventTypeStreamMissed,
 	}
 }
 
@@ -1032,6 +1090,8 @@ func (s EventType) MarshalText() ([]byte, error) {
 	case EventTypeLoginRefused:
 		return []byte(s), nil
 	case EventTypeStreamReady:
+		return []byte(s), nil
+	case EventTypeStreamMissed:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -1118,6 +1178,9 @@ func (s *EventType) UnmarshalText(data []byte) error {
 		return nil
 	case EventTypeStreamReady:
 		*s = EventTypeStreamReady
+		return nil
+	case EventTypeStreamMissed:
+		*s = EventTypeStreamMissed
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -1388,12 +1451,38 @@ func (s *ListApprovalsOK) SetApprovals(val []Approval) {
 }
 
 type ListEventsOK struct {
-	Events []Event `json:"events"`
+	// How far the log was read. It can be higher than the last event's ID, or come without any events,
+	// because `type` and `account` left some out.
+	ReadTo int64 `json:"readTo"`
+	// The newest event that was removed from the log, or 0. Some older ones can still be there, because
+	// they were kept for longer.
+	PrunedThrough int64   `json:"prunedThrough"`
+	Events        []Event `json:"events"`
+}
+
+// GetReadTo returns the value of ReadTo.
+func (s *ListEventsOK) GetReadTo() int64 {
+	return s.ReadTo
+}
+
+// GetPrunedThrough returns the value of PrunedThrough.
+func (s *ListEventsOK) GetPrunedThrough() int64 {
+	return s.PrunedThrough
 }
 
 // GetEvents returns the value of Events.
 func (s *ListEventsOK) GetEvents() []Event {
 	return s.Events
+}
+
+// SetReadTo sets the value of ReadTo.
+func (s *ListEventsOK) SetReadTo(val int64) {
+	s.ReadTo = val
+}
+
+// SetPrunedThrough sets the value of PrunedThrough.
+func (s *ListEventsOK) SetPrunedThrough(val int64) {
+	s.PrunedThrough = val
 }
 
 // SetEvents sets the value of Events.
@@ -1453,6 +1542,8 @@ func (s *Login) SetToken(val string) {
 func (s *Login) SetRoles(val []string) {
 	s.Roles = val
 }
+
+type Machines int
 
 // One thing a request would do, read from the request itself.
 // Ref: #/components/schemas/Need
@@ -1614,9 +1705,10 @@ func (s *NeedAction) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/NewAccount
 type NewAccount struct {
 	// Lower-case letters, digits and hyphens.
-	Name    string   `json:"name"`
-	Session Duration `json:"session"`
-	Grants  []Grant  `json:"grants"`
+	Name     string        `json:"name"`
+	Session  SessionLength `json:"session"`
+	Machines OptMachines   `json:"machines"`
+	Grants   []Grant       `json:"grants"`
 }
 
 // GetName returns the value of Name.
@@ -1625,8 +1717,13 @@ func (s *NewAccount) GetName() string {
 }
 
 // GetSession returns the value of Session.
-func (s *NewAccount) GetSession() Duration {
+func (s *NewAccount) GetSession() SessionLength {
 	return s.Session
+}
+
+// GetMachines returns the value of Machines.
+func (s *NewAccount) GetMachines() OptMachines {
+	return s.Machines
 }
 
 // GetGrants returns the value of Grants.
@@ -1640,8 +1737,13 @@ func (s *NewAccount) SetName(val string) {
 }
 
 // SetSession sets the value of Session.
-func (s *NewAccount) SetSession(val Duration) {
+func (s *NewAccount) SetSession(val SessionLength) {
 	s.Session = val
+}
+
+// SetMachines sets the value of Machines.
+func (s *NewAccount) SetMachines(val OptMachines) {
+	s.Machines = val
 }
 
 // SetGrants sets the value of Grants.
@@ -2035,6 +2137,52 @@ func (o OptInt64) Or(d int64) int64 {
 	return d
 }
 
+// NewOptMachines returns new OptMachines with value set to v.
+func NewOptMachines(v Machines) OptMachines {
+	return OptMachines{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMachines is optional Machines.
+type OptMachines struct {
+	Value Machines
+	Set   bool
+}
+
+// IsSet returns true if OptMachines was set.
+func (o OptMachines) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMachines) Reset() {
+	var v Machines
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMachines) SetTo(v Machines) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMachines) Get() (v Machines, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMachines) Or(d Machines) Machines {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptReason returns new OptReason with value set to v.
 func NewOptReason(v Reason) OptReason {
 	return OptReason{
@@ -2384,12 +2532,18 @@ func (s *Scope) SetBranches(val []string) {
 
 // Ref: #/components/schemas/Session
 type Session struct {
-	ID       string              `json:"id"`
-	Account  string              `json:"account"`
-	State    SessionState        `json:"state"`
-	OpenedAt time.Time           `json:"openedAt"`
-	Until    time.Time           `json:"until"`
-	Tokens   []SessionTokensItem `json:"tokens"`
+	// The account's name, or `ACCOUNT@MACHINE` if the account is for several machines.
+	ID       string       `json:"id"`
+	Account  string       `json:"account"`
+	State    SessionState `json:"state"`
+	OpenedAt time.Time    `json:"openedAt"`
+	// When it runs out, or when it was revoked.
+	Until time.Time `json:"until"`
+	// Only for an account for several machines, while this one counts as one of them: when its place is
+	// free if it fetches no other token. Every token moves this on, also in a session that ran out. To
+	// free the place now, revoke the session.
+	HeldUntil OptDateTime         `json:"heldUntil"`
+	Tokens    []SessionTokensItem `json:"tokens"`
 }
 
 // GetID returns the value of ID.
@@ -2415,6 +2569,11 @@ func (s *Session) GetOpenedAt() time.Time {
 // GetUntil returns the value of Until.
 func (s *Session) GetUntil() time.Time {
 	return s.Until
+}
+
+// GetHeldUntil returns the value of HeldUntil.
+func (s *Session) GetHeldUntil() OptDateTime {
+	return s.HeldUntil
 }
 
 // GetTokens returns the value of Tokens.
@@ -2447,10 +2606,17 @@ func (s *Session) SetUntil(val time.Time) {
 	s.Until = val
 }
 
+// SetHeldUntil sets the value of HeldUntil.
+func (s *Session) SetHeldUntil(val OptDateTime) {
+	s.HeldUntil = val
+}
+
 // SetTokens sets the value of Tokens.
 func (s *Session) SetTokens(val []SessionTokensItem) {
 	s.Tokens = val
 }
+
+type SessionLength string
 
 type SessionState string
 
@@ -2616,7 +2782,8 @@ func (s *StreamEventsOKEvent) SetRetry(val OptInt) {
 // Ref: #/components/schemas/Target
 type Target struct {
 	Kind TargetKind `json:"kind"`
-	// Missing for everyone.
+	// Missing for everyone. `ACCOUNT@MACHINE` for a session of an account for several machines, even if
+	// that machine has none yet.
 	ID OptString `json:"id"`
 }
 

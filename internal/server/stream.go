@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -37,12 +38,12 @@ func (a *operations) ListEvents(ctx context.Context, params rest.ListEventsParam
 		return nil, err
 	}
 
-	list, err := a.Broker.Events(ctx, params.After.Value, filter(params.Type, params.Account), params.Limit.Value)
+	page, err := a.Broker.ReadLog(ctx, params.After.Value, filter(params.Type, params.Account), params.Limit.Value)
 	if err != nil {
 		return nil, err
 	}
 
-	return convert[rest.ListEventsOK](map[string]any{"events": list})
+	return present[rest.ListEventsOK](map[string]any{"events": page.Events, "readTo": page.Through, "prunedThrough": page.Pruned})
 }
 
 // StreamEvents follows the log. Each stream reads it from the database at its
@@ -91,6 +92,10 @@ func (a *operations) follow(ctx context.Context, sender rest.StreamEventsOKSende
 	recheck := time.NewTicker(streamRecheck)
 	defer recheck.Stop()
 
+	// seen is how far the log has been read, past events that the filter leaves
+	// out. Of what is removed, only the events after it were missed.
+	seen, told := after, int64(0)
+
 	for {
 		changed := a.Broker.Changed() // before reading, so that nothing is missed
 
@@ -98,25 +103,30 @@ func (a *operations) follow(ctx context.Context, sender rest.StreamEventsOKSende
 			return nil
 		}
 
-		events, err := a.Broker.Events(ctx, after, f, streamBatch)
+		page, err := a.Broker.ReadLog(ctx, seen, f, streamBatch)
 		if err != nil {
 			return err
 		}
 
-		for _, e := range events {
-			data, convErr := convert[rest.Event](e)
-			if convErr != nil {
-				return convErr
-			}
-
-			if err = sender.Send(ctx, rest.StreamEventsOKEvent{ID: strconv.FormatInt(e.ID, 10), Type: string(e.Type), Data: *data}); err != nil {
+		if page.Pruned > max(seen, told) {
+			if err = a.sendMissed(ctx, sender, after, page.Pruned); err != nil {
 				return err
 			}
 
-			after = e.ID
+			told = page.Pruned
 		}
 
-		if len(events) == streamBatch {
+		if err = sendEvents(ctx, sender, page.Events); err != nil {
+			return err
+		}
+
+		if n := len(page.Events); n > 0 {
+			after = page.Events[n-1].ID
+		}
+
+		seen = page.Through
+
+		if len(page.Events) == streamBatch {
 			continue
 		}
 
@@ -129,4 +139,32 @@ func (a *operations) follow(ctx context.Context, sender rest.StreamEventsOKSende
 		case <-recheck.C:
 		}
 	}
+}
+
+func sendEvents(ctx context.Context, sender rest.StreamEventsOKSender, events []broker.Event) error {
+	for _, e := range events {
+		data, err := present[rest.Event](e)
+		if err != nil {
+			return err
+		}
+
+		if err = sender.Send(ctx, rest.StreamEventsOKEvent{ID: strconv.FormatInt(e.ID, 10), Type: string(e.Type), Data: *data}); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// sendMissed tells a reader that events were removed before it got to them. The
+// message has the ID of the last event that was sent, so a reader that saves it
+// skips nothing that is left.
+func (a *operations) sendMissed(ctx context.Context, sender rest.StreamEventsOKSender, after, through int64) error {
+	return sender.Send(ctx, rest.StreamEventsOKEvent{
+		ID: strconv.FormatInt(after, 10), Type: string(rest.EventTypeStreamMissed),
+		Data: rest.Event{
+			ID: after, At: a.Now().UTC(), Type: rest.EventTypeStreamMissed,
+			Reason: rest.NewOptString(fmt.Sprintf("events up to %d were removed from the log", through)),
+		},
+	})
 }

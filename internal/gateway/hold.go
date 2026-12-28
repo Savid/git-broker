@@ -82,7 +82,12 @@ func (x *exchange) details() broker.Details {
 	if err != nil {
 		x.log.WarnContext(ctx, "could not work out the changes", "error", err)
 
-		notes = append(notes, "git-broker could not work out the changes")
+		note := "git-broker could not work out the changes"
+		if reason := changes.Reason(err); reason != "" {
+			note += ": " + reason
+		}
+
+		notes = append(notes, note)
 	}
 
 	if d.Note != "" {
@@ -97,8 +102,10 @@ func (x *exchange) details() broker.Details {
 func (x *exchange) pushDetails(ctx context.Context, d *broker.Details) error {
 	repo := x.call.Needs[0].Repo
 
-	token, err := x.GitHub.Token(x.call.Needs)
+	token, err := x.server.Token(x.call.Needs)
 	if err != nil {
+		d.Note = "its token for this repo could not be read"
+
 		return err
 	}
 
@@ -116,20 +123,24 @@ func (x *exchange) pushDetails(ctx context.Context, d *broker.Details) error {
 		return err
 	}
 
-	address := strings.TrimSuffix(x.GitHub.Web.String(), "/") + "/" + strings.TrimPrefix(repo, x.GitHub.Server+"/")
+	address := strings.TrimSuffix(x.server.GitAddress().String(), "/") + "/" + strings.TrimPrefix(repo, x.server.Name()+"/")
 	d.Changes, d.Diff, d.Note, err = x.Changes.Read(ctx, repo, address, token, updates, kept.File)
 
 	return errors.Join(err, kept.rewind())
 }
 
 func (x *exchange) mergeDetails(ctx context.Context, d *broker.Details) error {
-	token, err := x.GitHub.Token(x.call.Needs)
+	token, err := x.server.Token(x.call.Needs)
 	if err != nil {
+		d.Note = "its token for this repo could not be read"
+
 		return err
 	}
 
 	files, missing, err := x.GitHub.MergeFiles(ctx, *x.call.Merge, token)
 	if err != nil {
+		d.Note = "GitHub did not say what the pull request changes"
+
 		return err
 	}
 
@@ -139,10 +150,13 @@ func (x *exchange) mergeDetails(ctx context.Context, d *broker.Details) error {
 
 	for _, f := range files {
 		c.Files = append(c.Files, changes.File{Path: f.Filename, Additions: f.Additions, Deletions: f.Deletions})
-		fmt.Fprintf(&diff, "--- %s (%s)\n%s\n", f.Filename, f.Status, f.Patch)
+		// No line of a patch starts with an equals sign, and a quoted name
+		// has no line end, so neither can make up a heading.
+		fmt.Fprintf(&diff, "=== %q (%s)\n%s\n", f.Filename, f.Status, f.Patch)
 	}
 
-	d.Changes, d.Diff, d.Note = []changes.Change{c}, changes.Cut(diff.String()), missing
+	d.Changes = []changes.Change{c}
+	d.Diff, d.Note = changes.Cut(diff.String(), missing, false)
 
 	return nil
 }
@@ -223,7 +237,7 @@ func (k *keptPush) rewind() error {
 	return err
 }
 
-// toPack moves past the branch names, and any push options, to the commits.
+// toPack moves past the branch names to the commits.
 func (k *keptPush) toPack() error {
 	if err := k.rewind(); err != nil {
 		return err

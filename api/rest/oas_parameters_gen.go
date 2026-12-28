@@ -70,7 +70,7 @@ func decodeAnswerApprovalParams(args [1]string, argsEscaped bool, r *http.Reques
 				if err := (validate.String{
 					MinLength:     0,
 					MinLengthSet:  false,
-					MaxLength:     100,
+					MaxLength:     200,
 					MaxLengthSet:  true,
 					Email:         false,
 					Hostname:      false,
@@ -325,7 +325,7 @@ func decodeGetApprovalParams(args [1]string, argsEscaped bool, r *http.Request) 
 				if err := (validate.String{
 					MinLength:     0,
 					MinLengthSet:  false,
-					MaxLength:     100,
+					MaxLength:     200,
 					MaxLengthSet:  true,
 					Email:         false,
 					Hostname:      false,
@@ -410,7 +410,7 @@ func decodeLiftLimitParams(args [1]string, argsEscaped bool, r *http.Request) (p
 				if err := (validate.String{
 					MinLength:     0,
 					MinLengthSet:  false,
-					MaxLength:     100,
+					MaxLength:     200,
 					MaxLengthSet:  true,
 					Email:         false,
 					Hostname:      false,
@@ -1144,7 +1144,7 @@ func decodeRevokeApprovalParams(args [1]string, argsEscaped bool, r *http.Reques
 				if err := (validate.String{
 					MinLength:     0,
 					MinLengthSet:  false,
-					MaxLength:     100,
+					MaxLength:     200,
 					MaxLengthSet:  true,
 					Email:         false,
 					Hostname:      false,
@@ -1229,7 +1229,7 @@ func decodeRevokeSessionParams(args [1]string, argsEscaped bool, r *http.Request
 				if err := (validate.String{
 					MinLength:     0,
 					MinLengthSet:  false,
-					MaxLength:     100,
+					MaxLength:     200,
 					MaxLengthSet:  true,
 					Email:         false,
 					Hostname:      false,
@@ -1314,7 +1314,7 @@ func decodeRevokeTokenParams(args [1]string, argsEscaped bool, r *http.Request) 
 				if err := (validate.String{
 					MinLength:     0,
 					MinLengthSet:  false,
-					MaxLength:     100,
+					MaxLength:     200,
 					MaxLengthSet:  true,
 					Email:         false,
 					Hostname:      false,
