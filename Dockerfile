@@ -25,7 +25,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # git-brokerd runs git to show what a waiting push would change. The client,
 # git-broker, comes along to be copied to where it is needed.
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-RUN apk add --no-cache git
+# The upgrade brings fixes that are newer than the pinned image.
+RUN apk upgrade --no-cache && apk add --no-cache git
 COPY --from=go /out/ /usr/local/bin/
 RUN install -d -o 65532 -g 65532 -m 700 /var/lib/git-broker
 USER 65532:65532
