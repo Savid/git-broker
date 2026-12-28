@@ -2,7 +2,7 @@
 
 # One image for the demo's agent, its fake GitHub and its management shell.
 # Build git-broker:local first.
-FROM golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS go
+FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
@@ -18,7 +18,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM git-broker:local AS broker
 
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-RUN apk add --no-cache ca-certificates curl git git-daemon github-cli jq openssh-keygen openssl
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates curl git git-daemon github-cli jq openssh-keygen openssl
 COPY --from=go /out/fake-github /usr/local/bin/
 COPY --from=broker /usr/local/bin/git-broker /usr/local/bin/
 # gh has no hook for a login, so this wrapper comes first in PATH.
